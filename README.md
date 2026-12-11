@@ -24,7 +24,7 @@
 ## Features
 
 - **Single window, bottom bar:** Switch between TikTok and Instagram from one compact bar that adapts to each site's theme colour. Includes a search/URL bar (`@username`, search, or links) and a *For you / Following* toggle.
-- **Ad & tracker blocking:** Cancels ad networks, Meta/TikTok pixels, and analytics beacons at the WebView2 layer, strips ads from TikTok feed responses before they load, and hides/skips sponsored posts.
+- **Ad & tracker blocking:** Block ad networks, Meta/TikTok pixels, and analytics beacons at the WebView2 layer, strips ads from TikTok feed responses before they load, and hides/skips sponsored posts.
 - **Optional feed filters:** Hide suggested posts, Reels tab, Explore (Instagram), LIVE, Shop (TikTok), engagement counts, or switch to grayscale.
 - **Picture in picture (`Ctrl+Shift+P`):** Always-on-top PiP with play/pause, progress bar, seeking, 10-second skips, mute, next/previous post, and floating **Like** & **Save** overlay buttons on both TikTok and Instagram. On TikTok, PiP morphs smoothly at 60 fps (with DWM VSync window resizing) across aspect ratios and supports photo slideshows.
 - **Auto next & Instagram audio:** Optional auto-advance when videos end. Instagram Reels and videos start unmuted unless you mute them.
