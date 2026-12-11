@@ -50,7 +50,8 @@
   }
 
   // ---- Filters that read the page ---------------------------------------------
-  const SPONSORED = new Set(['Sponsored', 'Ad', 'Promoted', 'Patrocinado', 'Publicidad', 'Sponsorisé', 'Gesponsert', 'Sponsorizzato']);
+  const SPONSORED = new Set(['Sponsored', 'Ad', 'Promoted', 'Patrocinado', 'Publicidad', 'Sponsorisé', 'Gesponsert', 'Sponsorizzato',
+    'Bersponsor', 'Sponsorlu', 'Gesponsord', 'Sponsorowane', 'Реклама', '広告', '광고', '赞助', '贊助', 'ได้รับการสนับสนุน', 'Được tài trợ']);
   const SUGGESTED = ['Suggested for you', 'Suggested posts', 'Suggested reels', 'Suggested for You'];
 
   function shortTexts(root, maxLen, fn) {
@@ -83,6 +84,37 @@
         hide(node.parentElement && node.parentElement.closest('article'));
       }
     });
+  }
+
+  // TikTok's newer feed shows the current video's details (caption, "Sponsored"
+  // label, Learn More) in one overlay shared by every video, outside the list
+  // items, so there's no post to hide. Skip the ad instead, in the direction
+  // you were scrolling.
+  let scrollDir = 1;
+  let lastSkip = 0;
+  function trackDirection() {
+    addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp') scrollDir = -1; else if (e.key === 'ArrowDown') scrollDir = 1;
+    }, true);
+    addEventListener('wheel', (e) => { if (e.deltaY) scrollDir = e.deltaY < 0 ? -1 : 1; }, { capture: true, passive: true });
+    addEventListener('click', (e) => {
+      const b = e.isTrusted && e.target.closest && e.target.closest('[data-e2e^="feed-navigation-"]');
+      if (b) scrollDir = b.getAttribute('data-e2e').endsWith('prev') ? -1 : 1;
+    }, true);
+  }
+  function skipTikTokAd() {
+    if (!filters.hideSponsored || document.hidden) return;
+    const layer = document.querySelector('[data-e2e="anchoring-description-layer"]');
+    if (!layer) return;
+    let sponsored = false;
+    shortTexts(layer, 30, (n, t) => { if (SPONSORED.has(t)) sponsored = true; });
+    if (!sponsored || Date.now() - lastSkip < 900) return;
+    const btn = (scrollDir < 0 && document.querySelector('[data-e2e="feed-navigation-prev"]:not([disabled])')) ||
+      document.querySelector('[data-e2e="feed-navigation-next"]:not([disabled])');
+    if (!btn) return;
+    lastSkip = Date.now();
+    btn.click();
+    post({ t: 'hidden', n: 1 });
   }
 
   // Only content added since the last pass is read, not the whole page:
@@ -125,6 +157,12 @@
       }
       if (queue.size) schedule();
     }).observe(document.documentElement, { childList: true, subtree: true });
+    if (site === 'tiktok') {
+      trackDirection();
+      // The overlay's text is swapped in place as videos change, which the
+      // observer above doesn't watch (it would fire on every playback tick).
+      setInterval(skipTikTokAd, 400);
+    }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
   else start();
