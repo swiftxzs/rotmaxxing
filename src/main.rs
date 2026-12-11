@@ -1,15 +1,19 @@
 #![windows_subsystem = "windows"]
-//! RotMaxxing: TikTok and Instagram in one light window. The UI and both sites
-//! are WebView2 views sharing one browser process; nothing is bundled.
+//! RotMaxxing: TikTok and Instagram in one light window. The app chrome
+//! (bottom bar, Settings, Downloads, daily limit dialog) is rendered natively
+//! in Rust with `egui`, and only the two websites run in WebView2 views
+//! sharing one browser process.
 
 mod downloads;
+mod egui_gdi;
+mod http;
 mod pip_overlay;
 mod platforms;
 mod store;
+mod ui;
 mod update;
 mod win;
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,17 +24,17 @@ use platforms::Platform;
 use serde_json::{json, Value};
 use store::JsonFile;
 use tao::dpi::{LogicalPosition, LogicalSize};
-use tao::event::{Event, StartCause, WindowEvent};
+use tao::event::{ElementState, Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::keyboard::Key as TaoKey;
 use tao::platform::windows::{IconExtWindows, WindowExtWindows};
 use tao::window::{Fullscreen, Icon, Window, WindowBuilder};
-use wry::http::Response;
+use ui::{UiCmd, UiSnapshot, UiState, DOCK_HEIGHT};
 use wry::{
     MemoryUsageLevel, NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
-const SHELL_ORIGIN: &str = "http://rotmaxxing.localhost";
 const SITE_JS: &str = include_str!("../ui/site.js");
 
 const PAUSE_JS: &str = r#"document.querySelectorAll("video,audio").forEach(m=>{try{m.pause()}catch(e){}})"#;
@@ -75,7 +79,6 @@ const MEDIA_URL_JS: &str = r#"(() => {
 })()"#;
 
 enum Ev {
-    ShellIpc(String),
     SiteIpc(&'static str, String),
     Title(&'static str, String),
     PageLoad(&'static str, bool, String),
@@ -83,14 +86,15 @@ enum Ev {
     External(String),
     ElementFullscreen(&'static str, bool),
     Downloads,
-    Reply(u64, Value),
-    MediaUrl(Option<u64>, &'static str, Option<String>),
+    MediaUrl(&'static str, Option<String>),
     Suspend(&'static str),
-    /// A newer release was found (by the background check or the Settings button).
+    YtdlpStatus(Option<(String, String)>),
+    YtdlpProgress(f32),
+    YtdlpFetchDone(Result<(String, String), String>),
     UpdateFound(update::Release),
-    /// Close the app (an update is about to be installed).
+    UpdateCheckDone(Result<Option<update::Release>, String>),
+    UpdateInstallDone(Result<(), String>),
     Quit,
-    /// Like or Save clicked on the picture-in-picture overlay.
     PipAction(&'static str),
 }
 
@@ -107,11 +111,11 @@ struct App {
     window: Window,
     hwnd: isize,
     ctx: WebContext,
-    shell: WebView,
+    gui: egui_gdi::EguiGdi,
+    ui_state: UiState,
     sites: HashMap<&'static str, WebView>,
     info: HashMap<&'static str, SiteInfo>,
     page: &'static str,
-    rect: (f64, f64, f64, f64),
     proxy: EventLoopProxy<Ev>,
     browser_args: String,
     minimized: bool,
@@ -120,6 +124,7 @@ struct App {
     usage: JsonFile,
     dl_file: JsonFile,
     dl: downloads::Downloads,
+    dl_items: Vec<downloads::Item>,
     dl_dir: Arc<Mutex<PathBuf>>,
     dl_pending: bool,
     dl_last_emit: Instant,
@@ -130,39 +135,16 @@ struct App {
     limit_shown: bool,
     snooze_until: Instant,
     next_tick: Instant,
-    last_state: String,
     update: Option<update::Release>,
     auto_update: Arc<AtomicBool>,
     pip_tab: Option<&'static str>,
-}
-
-fn serve(path: &str) -> Response<Cow<'static, [u8]>> {
-    let (mime, body): (&str, &'static [u8]) = match path {
-        "/" | "/index.html" => ("text/html", include_bytes!("../ui/index.html")),
-        "/styles.css" => ("text/css", include_bytes!("../ui/styles.css")),
-        "/renderer.js" => ("text/javascript", include_bytes!("../ui/renderer.js")),
-        "/bridge.js" => ("text/javascript", include_bytes!("../ui/bridge.js")),
-        _ => {
-            return Response::builder().status(404).body(Cow::Borrowed(&b""[..])).unwrap();
-        }
-    };
-    Response::builder()
-        .header("Content-Type", mime)
-        .header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
-        .body(Cow::Borrowed(body))
-        .unwrap()
+    mods: (bool, bool, bool), // (ctrl, alt, shift)
 }
 
 fn logical_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect { position: LogicalPosition::new(x, y).into(), size: LogicalSize::new(w.max(0.0), h.max(0.0)).into() }
 }
 
-/// Flags for the shared WebView2 browser. Every view in one environment must
-/// pass the same string. ROTMAXXING_EXTRA_ARGS appends more (for benchmarking).
-///
-/// BackForwardCache is off: it keeps the previous page alive in memory, which a
-/// feed app never needs. Low memory mode turns on Chromium's low-end-device
-/// mode (smaller caches and GPU budgets): about 80 MB less on TikTok, measured.
 fn browser_args(low_memory: bool) -> String {
     let mut a = String::from(
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackForwardCache \
@@ -178,7 +160,6 @@ fn browser_args(low_memory: bool) -> String {
     a
 }
 
-/// `--start=<page>` on the command line overrides the start page.
 fn start_override() -> Option<&'static str> {
     let arg = std::env::args().find_map(|a| a.strip_prefix("--start=").map(String::from))?;
     ["tiktok", "instagram", "downloads", "settings"].into_iter().find(|p| *p == arg)
@@ -195,6 +176,16 @@ impl App {
         if self.settings.str(&format!("startPage.{}", p.id)) == "following" { p.following } else { p.home }.to_string()
     }
 
+    fn site_rect(&self) -> Rect {
+        let scale = self.window.scale_factor();
+        let size = self.window.inner_size().to_logical::<f64>(scale);
+        if self.element_fullscreen {
+            logical_rect(0.0, 0.0, size.width, size.height)
+        } else {
+            logical_rect(0.0, 0.0, size.width, (size.height - DOCK_HEIGHT).max(0.0))
+        }
+    }
+
     fn create_site(&mut self, p: &'static Platform, url: String) {
         let id = p.id;
         let px = self.proxy.clone();
@@ -203,10 +194,11 @@ impl App {
         let dl_dir = self.dl_dir.clone();
 
         let (p1, p2, p3, p4, p5) = (px.clone(), px.clone(), px.clone(), px.clone(), px.clone());
+        let bounds = self.site_rect();
         let builder = WebViewBuilder::new_with_web_context(&mut self.ctx)
             .with_additional_browser_args(self.browser_args.clone())
             .with_url(url)
-            .with_bounds(logical_rect(self.rect.0, self.rect.1, self.rect.2, self.rect.3))
+            .with_bounds(bounds)
             .with_visible(false)
             .with_background_color((0, 0, 0, 255))
             .with_autoplay(true)
@@ -271,28 +263,22 @@ impl App {
         self.sites.insert(id, wv);
     }
 
-    fn layout(&self) {
-        let scale = self.window.scale_factor();
-        let size = self.window.inner_size().to_logical::<f64>(scale);
-        let _ = self.shell.set_bounds(logical_rect(0.0, 0.0, size.width, size.height));
+    fn layout(&mut self) {
+        let r = self.site_rect();
         for (id, wv) in &self.sites {
             let visible = self.page == *id && !self.limit_shown;
             if visible {
-                let r = if self.element_fullscreen {
-                    logical_rect(0.0, 0.0, size.width, size.height)
-                } else {
-                    logical_rect(self.rect.0, self.rect.1, self.rect.2, self.rect.3)
-                };
                 let _ = wv.set_bounds(r);
             }
             let _ = wv.set_visible(visible);
         }
+        self.gui.dirty = true;
     }
 
     fn show_page(&mut self, next: &'static str) {
         let prev = self.page;
         if prev == next && (!is_platform(next) || self.sites.contains_key(next)) {
-            self.push_state();
+            self.gui.dirty = true;
             return;
         }
         self.page = next;
@@ -309,15 +295,19 @@ impl App {
         if is_platform(prev) && prev != next {
             self.hide_site(prev);
         }
+        if next == "downloads" || next == "settings" {
+            self.check_ytdlp();
+        }
         self.layout();
         if let Some(wv) = self.sites.get(next) {
             let _ = wv.focus();
+        } else {
+            self.window.set_focus();
         }
-        self.push_state();
+        self.update_window_title();
+        self.gui.dirty = true;
     }
 
-    /// A site going out of view is paused and put to sleep, or closed outright.
-    /// Never pauses, suspends or unloads a tab that currently owns picture in picture.
     fn hide_site(&mut self, id: &'static str) {
         if self.pip_tab == Some(id) {
             return;
@@ -378,7 +368,9 @@ impl App {
             }
             return;
         }
-        let id = if is_platform(self.page) { self.page } else {
+        let id = if is_platform(self.page) {
+            self.page
+        } else {
             platforms::get(&self.settings.str("startPlatform")).map(|p| p.id).unwrap_or("tiktok")
         };
         let p = platforms::get(id).unwrap();
@@ -389,55 +381,24 @@ impl App {
         self.navigate(id, &url);
     }
 
-    // ---- shell messaging ------------------------------------------------------
-
-    fn emit(&self, event: &str, data: Value) {
-        let _ = self.shell.evaluate_script(&format!("window.__rd_recv({})", json!({ "event": event, "data": data })));
+    fn toast(&mut self, msg: &str) {
+        self.ui_state.set_toast(msg);
+        self.gui.dirty = true;
     }
 
-    fn reply(&self, id: u64, data: Value) {
-        let _ = self.shell.evaluate_script(&format!("window.__rd_recv({})", json!({ "reply": id, "data": data })));
+    fn usage_today(&self) -> (u64, u64) {
+        let d = &self.usage.data["days"][win::today()];
+        (d["tiktok"].as_u64().unwrap_or(0), d["instagram"].as_u64().unwrap_or(0))
     }
 
-    fn toast(&self, msg: &str) {
-        self.emit("toast", json!(msg));
-    }
-
-    fn usage_today(&self) -> Value {
-        self.usage.data["days"].get(win::today()).cloned().unwrap_or(json!({ "tiktok": 0, "instagram": 0 }))
-    }
-
-    fn push_state(&mut self) {
-        let (url, title, loading, back, fwd) = match self.active() {
-            Some((id, wv)) => {
-                let info = self.info.get(id);
-                (
-                    info.map(|i| i.url.clone()).unwrap_or_default(),
-                    info.map(|i| i.title.clone()).unwrap_or_default(),
-                    info.is_some_and(|i| i.loading),
-                    wv.can_go_back().unwrap_or(false),
-                    wv.can_go_forward().unwrap_or(false),
-                )
-            }
-            None => Default::default(),
+    fn update_window_title(&self) {
+        let title = if is_platform(self.page) {
+            let t = self.info.get(self.page).map(|i| i.title.as_str()).unwrap_or("");
+            if t.is_empty() { "RotMaxxing".into() } else { format!("{t} — RotMaxxing") }
+        } else {
+            "RotMaxxing".into()
         };
-        let state = json!({
-            "page": self.page,
-            "url": url,
-            "title": title,
-            "loading": loading,
-            "canGoBack": back,
-            "canGoForward": fwd,
-            "blockedCount": self.blocked.load(Ordering::Relaxed),
-            "usage": self.usage_today(),
-            "limitMinutes": self.settings.get("dailyLimitMinutes").as_u64().unwrap_or(0),
-            "barColor": self.info.get(self.page).map(|i| i.bar.clone()).filter(|b| !b.is_empty()),
-        });
-        let s = state.to_string();
-        if s != self.last_state {
-            self.last_state = s;
-            self.emit("state", state);
-        }
+        self.window.set_title(&title);
     }
 
     fn flush_downloads(&mut self) {
@@ -446,17 +407,22 @@ impl App {
         }
         self.dl_pending = false;
         self.dl_last_emit = Instant::now();
-        let items = self.dl.items();
-        self.dl_file.data = json!({ "items": items });
+        self.dl_items = self.dl.items();
+        self.dl_file.data = json!({ "items": &self.dl_items });
         self.dl_dirty = true;
-        self.emit("downloads", json!(items));
+        self.gui.dirty = true;
     }
 
-    // ---- downloads -------------------------------------------------------------
+    // ---- downloads & cookies -------------------------------------------------
+
+    fn any_webview(&self, preferred: Option<&str>) -> Option<&WebView> {
+        preferred.and_then(|id| self.sites.get(id)).or_else(|| self.sites.values().next())
+    }
 
     fn cookies_for(&self, platform: Option<&str>) -> Option<String> {
         let p = platforms::get(platform?)?;
-        let cookies = self.shell.cookies_for_url(p.cookie_url).ok()?;
+        let wv = self.any_webview(Some(p.id))?;
+        let cookies = wv.cookies_for_url(p.cookie_url).ok()?;
         downloads::cookies_txt(&cookies)
     }
 
@@ -469,51 +435,268 @@ impl App {
         self.dl.add(url, platform.map(String::from), cookies, self.download_dir(), self.settings.str("ytdlpPath"));
     }
 
-    fn download_current(&self, reply: Option<u64>) {
+    fn download_current(&mut self) {
         let Some((id, wv)) = self.active() else {
-            let msg = json!({ "ok": false, "error": "Open TikTok or Instagram first." });
-            match reply {
-                Some(r) => self.reply(r, msg),
-                None => self.toast("Open TikTok or Instagram first."),
-            }
+            self.toast("Open TikTok or Instagram first.");
             return;
         };
         let px = self.proxy.clone();
         let _ = wv.evaluate_script_with_callback(MEDIA_URL_JS, move |res| {
             let url = serde_json::from_str::<Option<String>>(&res).ok().flatten();
-            let _ = px.send_event(Ev::MediaUrl(reply, id, url));
+            let _ = px.send_event(Ev::MediaUrl(id, url));
         });
     }
 
-    // ---- events ----------------------------------------------------------------
+    fn check_ytdlp(&self) {
+        let (dl, custom, px) = (self.dl.clone(), self.settings.str("ytdlpPath"), self.proxy.clone());
+        std::thread::spawn(move || {
+            let res = dl.find_ytdlp(&custom).map(|y| (y.version, y.path));
+            let _ = px.send_event(Ev::YtdlpStatus(res));
+        });
+    }
+
+    fn fetch_ytdlp(&mut self) {
+        if self.ui_state.ytdlp_busy {
+            return;
+        }
+        self.ui_state.ytdlp_busy = true;
+        self.ui_state.ytdlp_progress = 0.0;
+        self.toast("Downloading yt-dlp from GitHub…");
+        let (dl, px) = (self.dl.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            let px_p = px.clone();
+            let mut last = Instant::now();
+            let res = dl
+                .fetch_ytdlp_with_progress(|frac| {
+                    if last.elapsed() >= Duration::from_millis(80) || frac >= 1.0 {
+                        last = Instant::now();
+                        let _ = px_p.send_event(Ev::YtdlpProgress(frac));
+                    }
+                })
+                .map(|y| (y.version, y.path));
+            let _ = px.send_event(Ev::YtdlpFetchDone(res));
+        });
+    }
+
+    // ---- egui paint & command dispatch ---------------------------------------
+
+    fn paint(&mut self) {
+        let (url, loading, can_back, can_fwd, bar_color) = match self.active() {
+            Some((id, wv)) => {
+                let info = self.info.get(id);
+                (
+                    info.map(|i| i.url.clone()).unwrap_or_default(),
+                    info.is_some_and(|i| i.loading),
+                    wv.can_go_back().unwrap_or(false),
+                    wv.can_go_forward().unwrap_or(false),
+                    info.map(|i| i.bar.clone()).filter(|b| !b.is_empty()),
+                )
+            }
+            None => Default::default(),
+        };
+        let dl_dir = self.download_dir().to_string_lossy().to_string();
+        let usage_today = self.usage_today();
+        let limit_minutes = self.settings.get("dailyLimitMinutes").as_u64().unwrap_or(0);
+        let blocked = self.blocked.load(Ordering::Relaxed);
+
+        let snap = UiSnapshot {
+            page: self.page,
+            url: &url,
+            loading,
+            can_back,
+            can_fwd,
+            blocked,
+            usage_today,
+            usage_days: &self.usage.data["days"],
+            limit_minutes,
+            limit_shown: self.limit_shown,
+            bar_color: bar_color.as_deref(),
+            settings: &self.settings.data,
+            downloads: &self.dl_items,
+            download_dir: &dl_dir,
+            update: self.update.as_ref(),
+        };
+
+        let mut cmds = Vec::new();
+        let ui_state = &mut self.ui_state;
+        self.gui.run_and_paint(self.hwnd, |ctx| {
+            cmds = ui::draw(ctx, ui_state, &snap);
+        });
+        for cmd in cmds {
+            self.run_cmd(cmd);
+        }
+    }
+
+    fn run_cmd(&mut self, cmd: UiCmd) {
+        match cmd {
+            UiCmd::Show(p) => self.show_page(p),
+            UiCmd::Nav(a) => self.nav(a),
+            UiCmd::Go(text) => self.go(&text),
+            UiCmd::DownloadCurrent => self.download_current(),
+            UiCmd::DownloadUrl(url) => {
+                if platforms::is_web(&url) {
+                    let p = platforms::platform_for(&url).map(|p| p.id);
+                    self.add_download(url, p);
+                    self.toast("Added to downloads");
+                } else {
+                    self.toast("That is not a valid link.");
+                }
+            }
+            UiCmd::DownloadCancel(id) => self.dl.cancel(&id),
+            UiCmd::DownloadRetry(id) => {
+                let cookies = self.cookies_for(self.dl.platform_of(&id).as_deref());
+                self.dl.retry(&id, cookies, self.download_dir(), self.settings.str("ytdlpPath"));
+            }
+            UiCmd::DownloadClear => self.dl.clear_finished(),
+            UiCmd::ShowFile(id) => match self.dl.first_file(&id) {
+                Some(f) => win::show_in_folder(&f),
+                None => win::open_external(&self.download_dir().to_string_lossy()),
+            },
+            UiCmd::OpenDownloadDir => {
+                let d = self.download_dir();
+                let _ = std::fs::create_dir_all(&d);
+                win::open_external(&d.to_string_lossy());
+            }
+            UiCmd::Pip => self.key("pip"),
+            UiCmd::OpenExternal => {
+                if let Some((id, _)) = self.active() {
+                    if let Some(i) = self.info.get(id) {
+                        if platforms::is_web(&i.url) {
+                            win::open_external(&i.url);
+                        }
+                    }
+                }
+            }
+            UiCmd::SetSetting(partial) => {
+                let before = self.settings.get("filters").clone();
+                store::merge(&mut self.settings.data, &partial);
+                self.settings.touch();
+                self.block_on.store(self.settings.bool("blockTrackers"), Ordering::Relaxed);
+                self.auto_update.store(self.settings.bool("checkUpdates"), Ordering::Relaxed);
+                let filters = self.settings.get("filters").clone();
+                if filters != before {
+                    let js = format!("window.__rdSetFilters && window.__rdSetFilters({filters})");
+                    for wv in self.sites.values() {
+                        let _ = wv.evaluate_script(&js);
+                    }
+                }
+            }
+            UiCmd::ChooseDownloadDir => {
+                let current = self.download_dir().to_string_lossy().to_string();
+                if let Some(dir) = win::pick_folder(self.hwnd, &current) {
+                    store::merge(&mut self.settings.data, &json!({ "downloadDir": dir }));
+                    self.settings.touch();
+                    *self.dl_dir.lock().unwrap() = PathBuf::from(dir);
+                }
+            }
+            UiCmd::YtdlpFetch => self.fetch_ytdlp(),
+            UiCmd::UpdateCheck => {
+                if self.ui_state.update_busy {
+                    return;
+                }
+                self.ui_state.update_busy = true;
+                self.ui_state.update_status = "Checking…".into();
+                let px = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let res = update::check();
+                    let _ = px.send_event(Ev::UpdateCheckDone(res));
+                });
+            }
+            UiCmd::UpdateInstall => self.prompt_install_update(),
+            UiCmd::SignOut(id) => {
+                let Some(p) = platforms::get(id) else { return };
+                let ok = win::confirm(
+                    self.hwnd,
+                    &format!("Sign out of {}?", p.name),
+                    &format!("This removes the {} cookies RotMaxxing keeps on this computer.", p.name),
+                );
+                if ok {
+                    if !self.sites.contains_key(p.id) && self.sites.is_empty() {
+                        let url = self.start_url(p);
+                        self.create_site(p, url);
+                    }
+                    if let Some(wv) = self.any_webview(Some(p.id)) {
+                        if let Ok(cookies) = wv.cookies_for_url(p.cookie_url) {
+                            for c in &cookies {
+                                let _ = wv.delete_cookie(c);
+                            }
+                        }
+                    }
+                    let url = self.start_url(p);
+                    if let Some(wv) = self.sites.get(p.id) {
+                        let _ = wv.load_url(&url);
+                    }
+                    self.toast("Signed out");
+                }
+            }
+            UiCmd::LimitSnooze(min) => {
+                self.snooze_until = Instant::now() + Duration::from_secs(min * 60);
+                self.limit_shown = false;
+                self.layout();
+            }
+            UiCmd::LimitClose => {
+                self.limit_shown = false;
+                self.snooze_until = Instant::now() + Duration::from_secs(60);
+                for wv in self.sites.values() {
+                    let _ = wv.evaluate_script(PAUSE_JS);
+                }
+                self.show_page("downloads");
+            }
+        }
+        self.gui.dirty = true;
+    }
+
+    fn prompt_install_update(&mut self) {
+        let Some(rel) = self.update.clone() else {
+            self.toast("No update found yet");
+            return;
+        };
+        if !update::installed_copy() {
+            win::open_external(&rel.page);
+            return;
+        }
+        let notes: String = rel
+            .notes
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with("Download "))
+            .take(8)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = format!(
+            "RotMaxxing {} is available (you have {}).\n\n{}\n\nRotMaxxing will close, install it and open again. Install now?",
+            rel.version,
+            update::CURRENT,
+            notes.replace("**", "").replace("## ", "")
+        );
+        if !win::ask(self.hwnd, "Update RotMaxxing", &text) {
+            return;
+        }
+        self.ui_state.update_busy = true;
+        self.toast(&format!("Downloading RotMaxxing {}…", rel.version));
+        let px = self.proxy.clone();
+        std::thread::spawn(move || {
+            let res = update::download(&rel).and_then(|msi| update::install_after_exit(&msi));
+            let _ = px.send_event(Ev::UpdateInstallDone(res));
+        });
+    }
+
+    // ---- events --------------------------------------------------------------
 
     fn handle(&mut self, ev: Ev) {
         match ev {
-            Ev::ShellIpc(body) => {
-                if let Ok(msg) = serde_json::from_str::<Value>(&body) {
-                    self.shell_command(msg);
-                }
-            }
             Ev::SiteIpc(id, body) => {
                 let Ok(msg) = serde_json::from_str::<Value>(&body) else { return };
                 match msg["t"].as_str() {
                     Some("theme") => {
                         let c = msg["bg"].as_str().unwrap_or_default();
-                        // Only a computed colour such as "rgb(12, 16, 20)" is passed on.
                         let ok = c.len() < 40 && c.starts_with("rgb") && c.chars().all(|ch| ch.is_ascii_digit() || " ,.()/rgba".contains(ch));
                         if ok {
                             self.info.entry(id).or_default().bar = c.to_string();
-                            self.push_state();
+                            self.gui.dirty = true;
                         }
                     }
-                    Some("pipbusy") => {
-                        win::pip_busy();
-                        return;
-                    }
-                    Some("pipsettled") => {
-                        win::pip_settled();
-                        return;
-                    }
+                    Some("pipbusy") => win::pip_busy(),
+                    Some("pipsettled") => win::pip_settled(),
                     Some("pipstate") => {
                         let open = msg["open"].as_bool().unwrap_or(false);
                         if open {
@@ -529,19 +712,19 @@ impl App {
                             self.pip_tab = None;
                             pip_overlay::set_state(false, false, false, false, false);
                         }
-                        return;
                     }
                     Some("hidden") => {
                         self.blocked.fetch_add(msg["n"].as_u64().unwrap_or(0).min(100), Ordering::Relaxed);
+                        self.gui.dirty = true;
                     }
                     Some("url") => {
                         if let Some(u) = msg["u"].as_str() {
                             if platforms::is_web(u) {
                                 self.info.entry(id).or_default().url = u.to_string();
+                                self.gui.dirty = true;
                             }
                         }
                     }
-                    // A download button on a post or video was clicked.
                     Some("dl") => {
                         let url = msg["url"].as_str().unwrap_or("").to_string();
                         let pictures: Vec<String> = msg["images"]
@@ -571,36 +754,83 @@ impl App {
                     _ => {}
                 }
             }
-            Ev::Title(id, t) => self.info.entry(id).or_default().title = t,
-            Ev::PageLoad(id, started, url) => {
-                let i = self.info.entry(id).or_default();
-                i.loading = started;
-                if platforms::is_web(&url) {
-                    i.url = url;
+            Ev::Title(id, t) => {
+                self.info.entry(id).or_default().title = t;
+                if self.page == id {
+                    self.update_window_title();
                 }
+            }
+            Ev::PageLoad(id, started, url) => {
+                let info = self.info.entry(id).or_default();
+                info.loading = started;
+                if platforms::is_web(&url) {
+                    info.url = url;
+                }
+                self.gui.dirty = true;
             }
             Ev::Navigate(id, url) => self.navigate(id, &url),
-            Ev::External(url) => {
-                if platforms::is_web(&url) {
-                    win::open_external(&url);
-                }
+            Ev::External(url) => win::open_external(&url),
+            Ev::ElementFullscreen(id, on) if self.page == id => {
+                self.element_fullscreen = on;
+                self.window.set_fullscreen(if on { Some(Fullscreen::Borderless(None)) } else { None });
+                self.layout();
             }
-            Ev::ElementFullscreen(id, on) => {
-                if self.page == id {
-                    self.element_fullscreen = on;
-                    self.window.set_fullscreen(if on { Some(Fullscreen::Borderless(None)) } else { None });
-                    self.layout();
-                }
-            }
+            Ev::ElementFullscreen(_, _) => {}
             Ev::Downloads => self.dl_pending = true,
-            Ev::Reply(id, v) => self.reply(id, v),
+            Ev::YtdlpStatus(st) => {
+                self.ui_state.ytdlp_status = st;
+                self.gui.dirty = true;
+            }
+            Ev::YtdlpProgress(f) => {
+                self.ui_state.ytdlp_progress = f;
+                self.gui.dirty = true;
+            }
+            Ev::YtdlpFetchDone(res) => {
+                self.ui_state.ytdlp_busy = false;
+                match res {
+                    Ok((ver, path)) => {
+                        self.toast(&format!("yt-dlp {ver} is ready"));
+                        self.ui_state.ytdlp_status = Some((ver, path));
+                    }
+                    Err(e) => self.toast(&format!("Couldn't get yt-dlp: {e}")),
+                }
+                self.gui.dirty = true;
+            }
             Ev::UpdateFound(rel) => {
-                let fresh = self.update.as_ref().map(|u| u.version != rel.version).unwrap_or(true);
-                self.emit("update", rel.to_json());
+                let fresh = self.update.as_ref().map(|u| u.version.as_str()) != Some(rel.version.as_str());
                 if fresh {
                     self.toast(&format!("RotMaxxing {} is available. Click Update in the bar to install it.", rel.version));
                 }
                 self.update = Some(rel);
+                self.gui.dirty = true;
+            }
+            Ev::UpdateCheckDone(res) => {
+                self.ui_state.update_busy = false;
+                match res {
+                    Ok(Some(rel)) => {
+                        self.ui_state.update_status = format!("Version {} is available", rel.version);
+                        self.update = Some(rel);
+                        self.prompt_install_update();
+                    }
+                    Ok(None) => self.ui_state.update_status = "You're on the latest version".into(),
+                    Err(e) => self.ui_state.update_status = format!("Couldn't check: {e}"),
+                }
+                self.gui.dirty = true;
+            }
+            Ev::UpdateInstallDone(res) => {
+                self.ui_state.update_busy = false;
+                match res {
+                    Ok(()) => {
+                        self.toast("Installing update. RotMaxxing will reopen in a moment.");
+                        let px = self.proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(300));
+                            let _ = px.send_event(Ev::Quit);
+                        });
+                    }
+                    Err(e) => self.toast(&format!("Couldn't update: {e}")),
+                }
+                self.gui.dirty = true;
             }
             Ev::Quit => {}
             Ev::PipAction(kind) => {
@@ -609,44 +839,41 @@ impl App {
                     let js = format!("window.__rdPipAction && window.__rdPipAction({kind:?})");
                     win::eval_with_gesture(&wv.webview(), &js);
                 }
-                return;
             }
-            Ev::MediaUrl(reply, id, url) => {
-                let res = match url {
-                    Some(u) => {
-                        self.add_download(u.clone(), Some(id));
-                        json!({ "ok": true, "url": u })
-                    }
-                    None => json!({ "ok": false, "error": "No post found on screen. Open a post, or paste its link in Downloads." }),
-                };
-                match reply {
-                    Some(r) => self.reply(r, res),
-                    None => self.toast(if res["ok"] == true { "Added to downloads" } else { res["error"].as_str().unwrap_or("") }),
+            Ev::MediaUrl(id, url) => match url {
+                Some(u) => {
+                    self.add_download(u, Some(id));
+                    self.toast("Added to downloads");
                 }
-            }
+                None => self.toast("No post found on screen. Open a post, or paste its link in Downloads."),
+            },
             Ev::Suspend(id) => {
                 if self.page != id && self.pip_tab != Some(id) {
                     if let Some(wv) = self.sites.get(id) {
                         win::suspend(&wv.webview());
                     }
                 }
-                return;
             }
         }
-        self.push_state();
     }
 
     fn key(&mut self, k: &str) {
         match k {
             "tiktok" | "instagram" | "downloads" | "settings" => {
-                let p: &'static str = match k { "tiktok" => "tiktok", "instagram" => "instagram", "downloads" => "downloads", _ => "settings" };
+                let p: &'static str = match k {
+                    "tiktok" => "tiktok",
+                    "instagram" => "instagram",
+                    "downloads" => "downloads",
+                    _ => "settings",
+                };
                 self.show_page(p);
             }
             "address" => {
-                let _ = self.shell.focus();
-                self.emit("focus-address", Value::Null);
+                self.window.set_focus();
+                self.ui_state.focus_address = true;
+                self.gui.dirty = true;
             }
-            "download" => self.download_current(None),
+            "download" => self.download_current(),
             "pip" => {
                 if let Some((_, wv)) = self.active() {
                     win::eval_with_gesture(&wv.webview(), PIP_JS);
@@ -658,6 +885,34 @@ impl App {
                 self.window.set_fullscreen(if fs { None } else { Some(Fullscreen::Borderless(None)) });
             }
             _ => {}
+        }
+    }
+
+    fn handle_shortcut(&mut self, key: &TaoKey<'_>) -> bool {
+        let (ctrl, alt, shift) = self.mods;
+        let act: Option<&str> = match key {
+            TaoKey::F11 if !ctrl && !alt => Some("fullscreen"),
+            TaoKey::F5 if !ctrl && !alt => Some("reload"),
+            TaoKey::ArrowLeft if alt && !ctrl => Some("back"),
+            TaoKey::ArrowRight if alt && !ctrl => Some("forward"),
+            TaoKey::Character(s) if ctrl && !alt => match (shift, s.to_ascii_lowercase().as_str()) {
+                (false, "1") => Some("tiktok"),
+                (false, "2") => Some("instagram"),
+                (false, "3") => Some("downloads"),
+                (false, ",") => Some("settings"),
+                (false, "l") => Some("address"),
+                (false, "d") => Some("download"),
+                (false, "r") => Some("reload"),
+                (true, "p") => Some("pip"),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(a) = act {
+            self.key(a);
+            true
+        } else {
+            false
         }
     }
 
@@ -677,215 +932,7 @@ impl App {
         };
     }
 
-    fn shell_command(&mut self, msg: Value) {
-        let id = msg["id"].as_u64();
-        let arg = &msg["arg"];
-        let reply = |app: &App, v: Value| {
-            if let Some(i) = id {
-                app.reply(i, v);
-            }
-        };
-        match msg["cmd"].as_str().unwrap_or("") {
-            "init" => {
-                let platforms: Vec<Value> = platforms::ALL.iter().map(|p| json!({ "id": p.id, "name": p.name })).collect();
-                reply(self, json!({
-                    "settings": self.settings.data,
-                    "platforms": platforms,
-                    "downloads": self.dl.items(),
-                    "downloadDir": self.download_dir(),
-                    "usageDays": self.usage.data["days"],
-                    "version": update::CURRENT,
-                    "update": self.update.as_ref().map(|u| u.to_json()),
-                }));
-                let start: &'static str = start_override()
-                    .unwrap_or_else(|| platforms::get(&self.settings.str("startPlatform")).map(|p| p.id).unwrap_or("tiktok"));
-                self.page = "settings"; // force the first show_page to run
-                self.show_page(start);
-            }
-            "content-rect" => {
-                let f = |k: &str| arg[k].as_f64().unwrap_or(0.0);
-                self.rect = (f("x"), f("y"), f("width"), f("height"));
-                self.layout();
-            }
-            "show" => {
-                if let Some(p) = arg.as_str() {
-                    self.key(p);
-                }
-            }
-            "nav" => self.nav(arg.as_str().unwrap_or("")),
-            "go" => self.go(arg.as_str().unwrap_or("")),
-            "download-current" => self.download_current(id),
-            "download-url" => {
-                let url = arg.as_str().unwrap_or("").trim().to_string();
-                if platforms::is_web(&url) {
-                    let p = platforms::platform_for(&url).map(|p| p.id);
-                    self.add_download(url, p);
-                    reply(self, json!({ "ok": true }));
-                } else {
-                    reply(self, json!({ "ok": false, "error": "That is not a valid link." }));
-                }
-            }
-            "download-cancel" => self.dl.cancel(arg.as_str().unwrap_or("")),
-            "download-retry" => {
-                let did = arg.as_str().unwrap_or("");
-                let cookies = self.cookies_for(self.dl.platform_of(did).as_deref());
-                self.dl.retry(did, cookies, self.download_dir(), self.settings.str("ytdlpPath"));
-            }
-            "download-clear" => self.dl.clear_finished(),
-            "show-file" => match self.dl.first_file(arg.as_str().unwrap_or("")) {
-                Some(f) => win::show_in_folder(&f),
-                None => win::open_external(&self.download_dir().to_string_lossy()),
-            },
-            "open-download-dir" => {
-                let d = self.download_dir();
-                let _ = std::fs::create_dir_all(&d);
-                win::open_external(&d.to_string_lossy());
-            }
-            "pip" => {
-                self.key("pip");
-                reply(self, json!("ok"));
-            }
-            "open-external" => {
-                if let Some((id, _)) = self.active() {
-                    if let Some(i) = self.info.get(id) {
-                        if platforms::is_web(&i.url) {
-                            win::open_external(&i.url);
-                        }
-                    }
-                }
-            }
-            "set-settings" => {
-                let before = self.settings.get("filters").clone();
-                store::merge(&mut self.settings.data, arg);
-                self.settings.touch();
-                self.block_on.store(self.settings.bool("blockTrackers"), Ordering::Relaxed);
-                self.auto_update.store(self.settings.bool("checkUpdates"), Ordering::Relaxed);
-                let filters = self.settings.get("filters").clone();
-                if filters != before {
-                    let js = format!("window.__rdSetFilters && window.__rdSetFilters({filters})");
-                    for wv in self.sites.values() {
-                        let _ = wv.evaluate_script(&js);
-                    }
-                }
-                reply(self, self.settings.data.clone());
-            }
-            "choose-download-dir" => {
-                let current = self.download_dir().to_string_lossy().to_string();
-                let picked = win::pick_folder(self.hwnd, &current);
-                if let Some(dir) = &picked {
-                    store::merge(&mut self.settings.data, &json!({ "downloadDir": dir }));
-                    self.settings.touch();
-                    *self.dl_dir.lock().unwrap() = PathBuf::from(dir);
-                }
-                reply(self, json!(picked));
-            }
-            "update-check" => {
-                let Some(rid) = id else { return };
-                let px = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let v = match update::check() {
-                        Ok(Some(rel)) => {
-                            let v = json!({ "ok": true, "update": rel.to_json() });
-                            let _ = px.send_event(Ev::UpdateFound(rel));
-                            v
-                        }
-                        Ok(None) => json!({ "ok": true, "update": null }),
-                        Err(e) => json!({ "ok": false, "error": e }),
-                    };
-                    let _ = px.send_event(Ev::Reply(rid, v));
-                });
-            }
-            "update-install" => {
-                let Some(rel) = self.update.clone() else { return reply(self, json!({ "ok": false, "error": "No update found yet" })) };
-                if !update::installed_copy() {
-                    // The standalone exe: there is nothing to install over, so show the release.
-                    win::open_external(&rel.page);
-                    return reply(self, json!({ "ok": true, "opened": true }));
-                }
-                let notes: String = rel.notes.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("Download ")).take(8).collect::<Vec<_>>().join("\n");
-                let text = format!(
-                    "RotMaxxing {} is available (you have {}).\n\n{}\n\nRotMaxxing will close, install it and open again. Install now?",
-                    rel.version, update::CURRENT, notes.replace("**", "").replace("## ", "")
-                );
-                if !win::ask(self.hwnd, "Update RotMaxxing", &text) {
-                    return reply(self, json!({ "ok": false, "cancelled": true }));
-                }
-                let Some(rid) = id else { return };
-                self.toast(&format!("Downloading RotMaxxing {}…", rel.version));
-                let px = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let res = update::download(&rel).and_then(|msi| update::install_after_exit(&msi));
-                    match res {
-                        Ok(()) => {
-                            let _ = px.send_event(Ev::Reply(rid, json!({ "ok": true })));
-                            std::thread::sleep(Duration::from_millis(300));
-                            let _ = px.send_event(Ev::Quit);
-                        }
-                        Err(e) => {
-                            let _ = px.send_event(Ev::Reply(rid, json!({ "ok": false, "error": e })));
-                        }
-                    }
-                });
-            }
-            "ytdlp-status" | "ytdlp-fetch" => {
-                let Some(rid) = id else { return };
-                let fetch = msg["cmd"] == "ytdlp-fetch";
-                let (dl, custom, px) = (self.dl.clone(), self.settings.str("ytdlpPath"), self.proxy.clone());
-                std::thread::spawn(move || {
-                    let v = if fetch {
-                        match dl.fetch_ytdlp() {
-                            Ok(y) => json!({ "ok": true, "path": y.path, "version": y.version }),
-                            Err(e) => json!({ "ok": false, "error": e }),
-                        }
-                    } else {
-                        dl.find_ytdlp(&custom).map(|y| json!({ "path": y.path, "version": y.version })).unwrap_or(Value::Null)
-                    };
-                    let _ = px.send_event(Ev::Reply(rid, v));
-                });
-            }
-            "sign-out" => {
-                let Some(p) = platforms::get(arg.as_str().unwrap_or("")) else { return reply(self, json!(false)) };
-                let ok = win::confirm(
-                    self.hwnd,
-                    &format!("Sign out of {}?", p.name),
-                    &format!("This removes the {} cookies RotMaxxing keeps on this computer.", p.name),
-                );
-                if ok {
-                    if let Ok(cookies) = self.shell.cookies_for_url(p.cookie_url) {
-                        for c in &cookies {
-                            let _ = self.shell.delete_cookie(c);
-                        }
-                    }
-                    let url = self.start_url(p);
-                    if let Some(wv) = self.sites.get(p.id) {
-                        let _ = wv.load_url(&url);
-                    }
-                }
-                reply(self, json!(ok));
-            }
-            "limit-snooze" => {
-                let min = arg.as_u64().unwrap_or(5);
-                self.snooze_until = Instant::now() + Duration::from_secs(min * 60);
-                self.limit_shown = false;
-                self.layout();
-            }
-            "limit-close" => {
-                self.limit_shown = false;
-                self.snooze_until = Instant::now() + Duration::from_secs(60);
-                for wv in self.sites.values() {
-                    let _ = wv.evaluate_script(PAUSE_JS);
-                }
-                self.show_page("downloads");
-            }
-            "key" => {
-                let k = arg.as_str().unwrap_or("").to_string();
-                self.key(&k);
-            }
-            _ => {}
-        }
-    }
-
-    // ---- screen time -------------------------------------------------------------
+    // ---- screen time ---------------------------------------------------------
 
     fn tick(&mut self) {
         const TICK: u64 = 5;
@@ -898,12 +945,11 @@ impl App {
         }
         self.close_stale_sites();
         if !is_platform(self.page) || self.limit_shown || !win::is_foreground(self.hwnd) || self.window.is_minimized() {
-            self.push_state();
             return;
         }
         let today = win::today();
         let days = self.usage.data["days"].as_object_mut().unwrap();
-        let day = days.entry(today.clone()).or_insert_with(|| json!({ "tiktok": 0, "instagram": 0 }));
+        let day = days.entry(today).or_insert_with(|| json!({ "tiktok": 0, "instagram": 0 }));
         day[self.page] = json!(day[self.page].as_u64().unwrap_or(0) + TICK);
         let total = day["tiktok"].as_u64().unwrap_or(0) + day["instagram"].as_u64().unwrap_or(0);
         while days.len() > 60 {
@@ -920,14 +966,10 @@ impl App {
                 let _ = wv.evaluate_script(PAUSE_JS);
             }
             self.layout();
-            self.emit("limit-reached", json!({ "minutes": total / 60 }));
         }
-        self.push_state();
+        self.gui.dirty = true;
     }
 
-    /// An app left hidden longer than "closeHiddenAfter" minutes is closed: its
-    /// whole renderer process goes away (about 70-120 MB measured), and it
-    /// reloads when you switch back.
     fn close_stale_sites(&mut self) {
         let minutes = self.settings.get("closeHiddenAfter").as_u64().unwrap_or(0);
         if minutes == 0 {
@@ -947,8 +989,6 @@ impl App {
         }
     }
 
-    /// While minimized, the visible app is asked to trim its memory too (it
-    /// keeps running, so audio carries on).
     fn on_minimize_change(&mut self) {
         let min = self.window.is_minimized();
         if min == self.minimized {
@@ -992,11 +1032,16 @@ impl App {
 }
 
 fn main() {
+    if update::maybe_run_finish_update() {
+        return;
+    }
+    update::cleanup_temp_updater();
     win::set_process_app_id();
+    store::migrate_old_name();
+
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    store::migrate_old_name();
     let cfg = store::config_dir();
     let settings = JsonFile::load(cfg.join("settings.json"), store::defaults());
     let usage = JsonFile::load(cfg.join("usage.json"), json!({ "days": {} }));
@@ -1007,7 +1052,7 @@ fn main() {
         .with_title("RotMaxxing")
         .with_min_inner_size(LogicalSize::new(720.0, 500.0))
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
-        .with_window_icon(Icon::from_resource(1, None).ok()); // the logo embedded in the exe
+        .with_window_icon(Icon::from_resource(1, None).ok());
     let w = settings.get("window");
     if let (Some(width), Some(height)) = (w["width"].as_f64(), w["height"].as_f64()) {
         wb = wb.with_inner_size(LogicalSize::new(width, height));
@@ -1020,30 +1065,11 @@ fn main() {
     let hwnd = window.hwnd();
     win::set_window_app_id(windows::Win32::Foundation::HWND(hwnd as _));
 
-    // Fixed for the whole session: every view in one WebView2 environment must
-    // be created with the same flags.
+    let phys = window.inner_size();
+    let gui = egui_gdi::EguiGdi::new(window.scale_factor(), phys.width, phys.height);
+
     let args = browser_args(settings.bool("lowMemory"));
-    let mut ctx = WebContext::new(Some(store::data_dir().join("WebView2")));
-    let sp = proxy.clone();
-    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
-    let shell = WebViewBuilder::new_with_web_context(&mut ctx)
-        .with_additional_browser_args(args.clone())
-        .with_custom_protocol("rotmaxxing".into(), |_, req| serve(req.uri().path()))
-        .with_url(format!("{SHELL_ORIGIN}/index.html"))
-        .with_bounds(logical_rect(0.0, 0.0, size.width, size.height))
-        .with_background_color((15, 15, 18, 255))
-        .with_browser_accelerator_keys(false)
-        .with_default_context_menus(cfg!(debug_assertions))
-        .with_devtools(cfg!(debug_assertions))
-        .with_navigation_handler(|url| url.starts_with(SHELL_ORIGIN))
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_ipc_handler(move |req| {
-            if req.uri().to_string().starts_with(SHELL_ORIGIN) {
-                let _ = sp.send_event(Ev::ShellIpc(req.into_body()));
-            }
-        })
-        .build_as_child(&window)
-        .expect("WebView2 runtime is required");
+    let ctx = WebContext::new(Some(store::data_dir().join("WebView2")));
 
     let dl_dir = match settings.str("downloadDir") {
         d if !d.is_empty() => PathBuf::from(d),
@@ -1053,6 +1079,7 @@ fn main() {
     let dl = downloads::Downloads::new(saved, store::data_dir().join("bin"), Arc::new(move || {
         let _ = np.send_event(Ev::Downloads);
     }));
+    let dl_items = dl.items();
     let pp = proxy.clone();
     pip_overlay::init(move |kind| {
         let _ = pp.send_event(Ev::PipAction(kind));
@@ -1063,11 +1090,11 @@ fn main() {
         block_on: Arc::new(AtomicBool::new(settings.bool("blockTrackers"))),
         window,
         ctx,
-        shell,
+        gui,
+        ui_state: UiState::default(),
         sites: HashMap::new(),
         info: HashMap::new(),
-        page: "tiktok",
-        rect: (76.0, 52.0, size.width - 76.0, size.height - 78.0),
+        page: "settings",
         proxy,
         browser_args: args,
         minimized: false,
@@ -1076,6 +1103,7 @@ fn main() {
         usage,
         dl_file,
         dl,
+        dl_items,
         dl_dir: Arc::new(Mutex::new(dl_dir)),
         dl_pending: false,
         dl_last_emit: Instant::now(),
@@ -1085,13 +1113,20 @@ fn main() {
         limit_shown: false,
         snooze_until: Instant::now(),
         next_tick: Instant::now() + Duration::from_secs(5),
-        last_state: String::new(),
         update: None,
         auto_update: Arc::new(AtomicBool::new(true)),
         pip_tab: None,
+        mods: (false, false, false),
     };
     app.auto_update.store(app.settings.bool("checkUpdates"), Ordering::Relaxed);
-    // Look for a new release shortly after starting, then every six hours.
+
+    // Open the initial page immediately (no shell WebView2 round-trip!).
+    let start: &'static str = start_override()
+        .unwrap_or_else(|| platforms::get(&app.settings.str("startPlatform")).map(|p| p.id).unwrap_or("tiktok"));
+    app.page = if start == "settings" { "downloads" } else { "settings" };
+    app.show_page(start);
+
+    // Background update check on launch and every 6 hours.
     {
         let (px, on) = (app.proxy.clone(), app.auto_update.clone());
         std::thread::spawn(move || {
@@ -1109,7 +1144,11 @@ fn main() {
 
     event_loop.run(move |event, _, control_flow| {
         match event {
-            Event::NewEvents(StartCause::ResumeTimeReached { .. }) if Instant::now() >= app.next_tick => app.tick(),
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                if Instant::now() >= app.next_tick {
+                    app.tick();
+                }
+            }
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => {
                     app.save_all();
@@ -1117,13 +1156,26 @@ fn main() {
                     *control_flow = ControlFlow::Exit;
                     return;
                 }
-                WindowEvent::Resized(_) => {
+                WindowEvent::Resized(sz) => {
+                    app.gui.set_size(sz.width, sz.height, app.window.scale_factor());
                     app.layout();
                     app.remember_window();
                     app.on_minimize_change();
                 }
+                WindowEvent::ScaleFactorChanged { scale_factor, new_inner_size } => {
+                    app.gui.set_size(new_inner_size.width, new_inner_size.height, scale_factor);
+                    app.layout();
+                }
                 WindowEvent::Moved(_) => app.remember_window(),
-                _ => {}
+                WindowEvent::ModifiersChanged(m) => {
+                    app.mods = (m.control_key(), m.alt_key(), m.shift_key());
+                    app.gui.on_event(&WindowEvent::ModifiersChanged(m));
+                }
+                WindowEvent::KeyboardInput { ref event, .. }
+                    if event.state == ElementState::Pressed && app.handle_shortcut(&event.logical_key) => {}
+                other => {
+                    app.gui.on_event(&other);
+                }
             },
             Event::UserEvent(Ev::Quit) => {
                 app.save_all();
@@ -1132,12 +1184,23 @@ fn main() {
                 return;
             }
             Event::UserEvent(ev) => app.handle(ev),
-            Event::MainEventsCleared => app.flush_downloads(),
+            Event::RedrawRequested(_) => {
+                app.paint();
+            }
+            Event::MainEventsCleared => {
+                app.flush_downloads();
+                if app.gui.dirty || app.gui.repaint_at.is_some_and(|t| Instant::now() >= t) {
+                    app.paint();
+                }
+            }
             _ => {}
         }
         let mut wake = app.next_tick;
         if app.dl_pending {
             wake = wake.min(app.dl_last_emit + Duration::from_millis(160));
+        }
+        if let Some(rt) = app.gui.repaint_at {
+            wake = wake.min(rt);
         }
         *control_flow = ControlFlow::WaitUntil(wake);
     });

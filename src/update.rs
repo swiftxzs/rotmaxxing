@@ -1,6 +1,7 @@
 //! Update checks against the project's GitHub releases, and installing a newer
-//! release's MSI. Uses Windows' own curl.exe, like the yt-dlp download.
-use serde_json::{json, Value};
+//! release's MSI via native WinHTTP and a self-hosted Rust updater step
+//! (no curl.exe or PowerShell).
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use std::process::{Command, Stdio};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const LATEST: &str = "https://api.github.com/repos/swiftxzs/rotmaxxing/releases/latest";
 const MSI: &str = "RotMaxxing-x64.msi";
+const UA: &str = "RotMaxxing-updater";
 /// GitHub sends release assets from these hosts only.
 const ASSET_HOSTS: [&str; 2] = ["https://github.com/", "https://objects.githubusercontent.com/"];
 const REPO_PREFIX: &str = "https://github.com/swiftxzs/rotmaxxing/";
@@ -26,25 +28,40 @@ pub struct Release {
     msi_sha256: Option<String>,
 }
 
-impl Release {
-    pub fn to_json(&self) -> Value {
-        json!({ "version": self.version, "notes": self.notes, "page": self.page, "current": CURRENT, "canInstall": installed_copy() })
-    }
+/// Remove any leftover updater binary copied to TEMP during an earlier update.
+pub fn cleanup_temp_updater() {
+    let dir = std::env::temp_dir().join("RotMaxxing-update");
+    let _ = std::fs::remove_file(dir.join("rotmaxxing-updater.exe"));
 }
 
-fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new("curl.exe")
-        .args(["-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--retry", "2", "--max-time", "120", "-H", "User-Agent: RotMaxxing-updater"])
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("curl is not available: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(err.trim().trim_start_matches("curl: ").to_string());
+/// If launched with `--finish-update <pid> <msi> <exe>`, wait for `<pid>` to
+/// exit, run `msiexec /i <msi> /passive /norestart`, relaunch `<exe>`, delete
+/// `<msi>`, and return `true` so `main()` exits immediately.
+pub fn maybe_run_finish_update() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("--finish-update") || args.len() < 5 {
+        return false;
     }
-    Ok(out.stdout)
+    let pid: u32 = args[2].parse().unwrap_or(0);
+    let msi = &args[3];
+    let exe = &args[4];
+    if pid != 0 {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                let _ = WaitForSingleObject(h, 20_000);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+    let _ = Command::new("msiexec.exe")
+        .args(["/i", msi, "/passive", "/norestart"])
+        .stdin(Stdio::null())
+        .status();
+    let _ = Command::new(exe).stdin(Stdio::null()).spawn();
+    let _ = std::fs::remove_file(msi);
+    true
 }
 
 /// "0.1.14" -> [0, 1, 14]
@@ -63,7 +80,7 @@ pub fn check() -> Result<Option<Release>, String> {
 }
 
 fn check_against(current: &str) -> Result<Option<Release>, String> {
-    let body = curl(&["-H", "Accept: application/vnd.github+json", LATEST])?;
+    let body = crate::http::get_bytes(LATEST, UA, &[("Accept", "application/vnd.github+json")], 512 * 1024)?;
     let v: Value = serde_json::from_slice(&body).map_err(|_| "GitHub sent something unexpected".to_string())?;
     let tag = v["tag_name"].as_str().ok_or("No release found")?;
     if v["draft"].as_bool() == Some(true) || v["prerelease"].as_bool() == Some(true) || !is_newer(tag, current) {
@@ -111,9 +128,8 @@ pub fn download(rel: &Release) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dest = dir.join(format!("RotMaxxing-{}-x64.msi", rel.version));
     let part = dest.with_extension("part");
-    let part_s = part.to_string_lossy().to_string();
     let _ = std::fs::remove_file(&part);
-    curl(&["-o", &part_s, &rel.msi_url]).inspect_err(|_| {
+    crate::http::download_file(&rel.msi_url, &part, UA, &[], None, |_, _| {}).inspect_err(|_| {
         let _ = std::fs::remove_file(&part);
     })?;
     let bytes = std::fs::read(&part).map_err(|e| e.to_string())?;
@@ -139,23 +155,22 @@ pub fn download(rel: &Release) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
-/// Starts the installer once this app has closed, then opens the app again.
-/// The caller exits right after.
+/// Copies the current exe to a temporary helper and spawns it with
+/// `--finish-update` so it can wait for this process to exit, run `msiexec`,
+/// and relaunch the updated app — completely in Rust without PowerShell.
 pub fn install_after_exit(msi: &PathBuf) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let pid = std::process::id();
-    // Wait for this process to end (up to ~20 s), install with a progress bar only,
-    // then start the (new) app. Paths are passed via env vars to avoid shell quoting issues.
-    let script = format!(
-        "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.WaitForExit(20000) | Out-Null }}; \
-         $msi = $env:ROTMAXXING_MSI; $exe = $env:ROTMAXXING_EXE; \
-         Start-Process msiexec.exe -ArgumentList @('/i', ('\"' + $msi + '\"'), '/passive', '/norestart') -Wait; \
-         Start-Process -FilePath $exe; Remove-Item -LiteralPath $msi -ErrorAction SilentlyContinue"
-    );
-    Command::new("powershell.exe")
-        .env("ROTMAXXING_MSI", msi)
-        .env("ROTMAXXING_EXE", &exe)
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", &script])
+    let dir = std::env::temp_dir().join("RotMaxxing-update");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let helper = dir.join("rotmaxxing-updater.exe");
+    let _ = std::fs::remove_file(&helper);
+    std::fs::copy(&exe, &helper).map_err(|e| format!("Couldn't prepare updater: {e}"))?;
+    Command::new(&helper)
+        .arg("--finish-update")
+        .arg(pid.to_string())
+        .arg(msi)
+        .arg(&exe)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

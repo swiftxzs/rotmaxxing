@@ -34,7 +34,7 @@
 
 ## Memory
 
-RotMaxxing uses Windows' built-in WebView2 runtime (~1 MB exe, ~4 MB host process). Sites load lazily when opened and are managed via Settings:
+RotMaxxing renders its own chrome (bottom bar, Settings, Downloads, dialogs) natively in Rust (`egui`) instead of a third WebView2 view, and uses Windows' built-in WebView2 runtime only for the two websites (~1.5 MB exe). Sites load lazily when opened and are managed via Settings:
 
 - **Sleep background tab** (on): suspends the inactive site to 0% CPU and lets Windows reclaim RAM.
 - **Close background tab after** (10 min): unloads the inactive renderer process (70–120 MB freed).
@@ -91,14 +91,17 @@ To build the `.msi` installer (requires [WiX 5](https://wixtoolset.org/) with `W
 
 | Path | Role |
 | --- | --- |
-| `src/main.rs` | Window, WebView2 views, tab lifecycle, IPC, screen time |
+| `src/main.rs` | Window, `egui` event loop, WebView2 site views, tab lifecycle, screen time |
+| `src/ui.rs` | Native Rust `egui` UI (bottom dock, Settings, Downloads, daily limit dialog) |
+| `src/egui_gdi.rs` | Lightweight GDI software rasterizer + Win32 input/clipboard bridge for `egui` |
+| `src/http.rs` | Native WinHTTP HTTPS client (no `curl.exe`) |
 | `src/win.rs` | Win32/WebView2 bindings (blocker, suspend, fullscreen, PiP window sizing) |
 | `src/pip_overlay.rs` | Layered Win32 Like/Save overlay attached to the PiP window |
 | `src/platforms.rs` | Platform URLs, auth hosts, and ad/tracker blocklist |
-| `src/downloads.rs` | Download queue (`yt-dlp` for videos, `curl.exe` for photos) |
-| `src/update.rs` | GitHub release checker and SHA-256 verified MSI updater |
+| `src/downloads.rs` | Download queue (`yt-dlp` for videos, WinHTTP for photos) |
+| `src/update.rs` | GitHub release checker, SHA-256 verified MSI download, and self-hosted Rust updater |
 | `src/store.rs` | JSON persistence |
-| `ui/` | Shell UI (`index.html`, `styles.css`, `renderer.js`, `bridge.js`) and injected `site.js` |
+| `ui/site.js` | Script injected into TikTok and Instagram (filters, PiP mirror, Like/Save, downloads) |
 | `installer/` | Per-user WiX `.msi` definition and build script |
 
 ## License

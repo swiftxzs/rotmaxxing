@@ -165,6 +165,34 @@ pub fn today() -> String {
     format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
 
+/// Returns the last 7 local dates `(YYYY-MM-DD, short_weekday)` ending with today.
+pub fn last_7_days() -> Vec<(String, String)> {
+    const NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let t = unsafe { GetLocalTime() };
+    let (mut y, mut m, mut d) = (t.wYear as i32, t.wMonth as i32, t.wDay as i32);
+    let mut dow = t.wDayOfWeek as i32; // 0 = Sun
+    let mut out = Vec::with_capacity(7);
+    for _ in 0..7 {
+        out.push((format!("{y:04}-{m:02}-{d:02}"), NAMES[(dow.rem_euclid(7)) as usize].to_string()));
+        d -= 1;
+        dow -= 1;
+        if d < 1 {
+            m -= 1;
+            if m < 1 {
+                m = 12;
+                y -= 1;
+            }
+            d = match m {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                _ => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
+            };
+        }
+    }
+    out.reverse();
+    out
+}
+
 // ---- App icon on the browser's own windows ------------------------------------
 // Picture in picture opens a window owned by WebView2's browser process, which
 // carries the Edge WebView2 icon. Each window that process shows with a title

@@ -1,7 +1,7 @@
 //! Download queue. Videos go through yt-dlp, with the signed-in session's
 //! cookies handed over in a temporary cookies.txt. Pictures (which yt-dlp
-//! can't get) are saved straight from the image links the page shows, with
-//! Windows' own curl.exe.
+//! can't get) are saved straight from the image links the page shows via
+//! native WinHTTP.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,6 +44,7 @@ pub struct Item {
 struct Inner {
     items: Vec<Item>,
     procs: HashMap<String, Child>,
+    cancels: HashMap<String, Arc<AtomicBool>>,
     running: usize,
 }
 
@@ -89,7 +91,7 @@ impl Downloads {
                 }
             }
         }
-        Self { inner: Arc::new(Mutex::new(Inner { items, procs: HashMap::new(), running: 0 })), notify, bin_dir }
+        Self { inner: Arc::new(Mutex::new(Inner { items, procs: HashMap::new(), cancels: HashMap::new(), running: 0 })), notify, bin_dir }
     }
 
     pub fn items(&self) -> Vec<Item> {
@@ -166,6 +168,9 @@ impl Downloads {
         if let Some(child) = g.procs.get_mut(id) {
             let _ = child.kill();
         }
+        if let Some(flag) = g.cancels.get(id) {
+            flag.store(true, Ordering::Relaxed);
+        }
         drop(g);
         (self.notify)();
     }
@@ -212,6 +217,7 @@ impl Downloads {
                     let mut g = me.inner.lock().unwrap();
                     g.running -= 1;
                     g.procs.remove(&job.0);
+                    g.cancels.remove(&job.0);
                     if let Some(it) = g.items.iter_mut().find(|i| i.id == job.0) {
                         if it.status == "running" {
                             match result {
@@ -246,58 +252,45 @@ impl Downloads {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let stem = safe_name(name);
         let referer = page_url.split('/').take(3).collect::<Vec<_>>().join("/") + "/";
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.inner.lock().unwrap().cancels.insert(id.to_string(), cancel.clone());
         let mut saved = 0;
         let mut last_err = String::new();
         for (i, url) in media.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled".into());
+            }
             if !url.starts_with("https://") {
                 continue;
             }
             let file = if media.len() == 1 { format!("{stem}.{}", ext_of(url)) } else { format!("{stem} ({}).{}", i + 1, ext_of(url)) };
             let dest = unique_path(&dir.join(file));
-            let mut cmd = Command::new("curl.exe");
-            cmd.args(["-sS", "-L", "--proto", "=https", "--proto-redir", "=https", "--fail", "--retry", "2", "--max-time", "120", "-e", &referer, "-o"])
-                .arg(&dest)
-                .arg("--")
-                .arg(url)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .creation_flags(CREATE_NO_WINDOW);
-            let mut child = cmd.spawn().map_err(|e| format!("curl is not available: {e}"))?;
-            let mut stderr = child.stderr.take().unwrap();
-            let err_thread = std::thread::spawn(move || {
-                let mut s = String::new();
-                let _ = stderr.read_to_string(&mut s);
-                s
-            });
-            // Kept in `procs` while it runs, so Cancel can stop it.
-            self.inner.lock().unwrap().procs.insert(id.to_string(), child);
-            let status = loop {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                let mut g = self.inner.lock().unwrap();
-                match g.procs.get_mut(id).map(|c| c.try_wait()) {
-                    Some(Ok(Some(st))) => break Some(st),
-                    Some(Ok(None)) => continue,
-                    _ => break None,
-                }
-            };
-            self.inner.lock().unwrap().procs.remove(id);
-            let err = err_thread.join().unwrap_or_default();
-            if self.inner.lock().unwrap().items.iter().any(|it| it.id == id && it.status != "running") {
+            let res = crate::http::download_file(
+                url,
+                &dest,
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                &[("Referer", &referer)],
+                Some(&cancel),
+                |_, _| {},
+            );
+            if cancel.load(Ordering::Relaxed) || self.inner.lock().unwrap().items.iter().any(|it| it.id == id && it.status != "running") {
                 let _ = std::fs::remove_file(&dest);
                 return Err("Cancelled".into());
             }
-            if status.is_some_and(|st| st.success()) {
-                saved += 1;
-                let f = dest.to_string_lossy().to_string();
-                let pct = (i + 1) as f64 * 100.0 / media.len() as f64;
-                self.update(id, |it| {
-                    it.files.push(f);
-                    it.percent = pct;
-                });
-            } else {
-                let _ = std::fs::remove_file(&dest);
-                last_err = err.trim().trim_start_matches("curl: ").to_string();
+            match res {
+                Ok(_) => {
+                    saved += 1;
+                    let f = dest.to_string_lossy().to_string();
+                    let pct = (i + 1) as f64 * 100.0 / media.len() as f64;
+                    self.update(id, |it| {
+                        it.files.push(f);
+                        it.percent = pct;
+                    });
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&dest);
+                    last_err = e;
+                }
             }
         }
         match saved {
@@ -420,23 +413,15 @@ impl Downloads {
         None
     }
 
-    /// Fetches yt-dlp.exe from its GitHub release with Windows' own curl.exe and
+    /// Fetches yt-dlp.exe from its GitHub release via native WinHTTP and
     /// keeps it only if its SHA-256 matches the published checksum.
     pub fn fetch_ytdlp(&self) -> Result<Ytdlp, String> {
-        let curl = |args: &[&str]| {
-            Command::new("curl.exe")
-                .args(["-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--retry", "2"])
-                .args(args)
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|e| format!("curl is not available: {e}"))
-        };
-        let sums = curl(&[&format!("{RELEASE}SHA2-256SUMS")])?;
-        if !sums.status.success() {
-            return Err(String::from_utf8_lossy(&sums.stderr).trim().to_string());
-        }
-        let sums = String::from_utf8_lossy(&sums.stdout);
+        self.fetch_ytdlp_with_progress(|_| {})
+    }
+
+    pub fn fetch_ytdlp_with_progress(&self, mut on_progress: impl FnMut(f32)) -> Result<Ytdlp, String> {
+        let sums_bytes = crate::http::get_bytes(&format!("{RELEASE}SHA2-256SUMS"), "RotMaxxing", &[], 256 * 1024)?;
+        let sums = String::from_utf8_lossy(&sums_bytes);
         let expected = sums
             .lines()
             .find(|l| l.split_whitespace().nth(1).map(|n| n.trim_start_matches('*')) == Some(ASSET))
@@ -447,18 +432,22 @@ impl Downloads {
         std::fs::create_dir_all(&self.bin_dir).map_err(|e| e.to_string())?;
         let dest = self.bundled_path();
         let part = dest.with_extension("part");
-        let part_s = part.to_string_lossy().to_string();
-        let res = curl(&["-o", &part_s, &format!("{RELEASE}{ASSET}")])?;
-        if !res.status.success() {
+        let _ = std::fs::remove_file(&part);
+        crate::http::download_file(&format!("{RELEASE}{ASSET}"), &part, "RotMaxxing", &[], None, |done, total| {
+            if let Some(t) = total.filter(|&t| t > 0) {
+                on_progress((done as f32 / t as f32).clamp(0.0, 1.0));
+            }
+        })
+        .inspect_err(|_| {
             let _ = std::fs::remove_file(&part);
-            return Err(String::from_utf8_lossy(&res.stderr).trim().to_string());
-        }
+        })?;
         let bytes = std::fs::read(&part).map_err(|e| e.to_string())?;
         let actual: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
         if actual != expected {
             let _ = std::fs::remove_file(&part);
             return Err("Checksum mismatch: the downloaded yt-dlp was discarded".into());
         }
+        let _ = std::fs::remove_file(&dest);
         std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
         self.find_ytdlp("").ok_or_else(|| "yt-dlp was saved but doesn't run".into())
     }

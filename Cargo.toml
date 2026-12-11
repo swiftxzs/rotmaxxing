@@ -1,15 +1,16 @@
 [package]
 name = "rotmaxxing"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
+egui = { version = "0.31", default-features = false, features = ["default_fonts"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 tao = "0.38.0"
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_UI_Shell_Common", "Win32_System_SystemInformation", "Win32_UI_Accessibility", "Win32_System_LibraryLoader", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_Storage_EnhancedStorage", "Win32_System_Variant", "Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_UI_Shell_Common", "Win32_System_SystemInformation", "Win32_UI_Accessibility", "Win32_System_LibraryLoader", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_Storage_EnhancedStorage", "Win32_System_Variant", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_Networking_WinHttp", "Win32_System_DataExchange", "Win32_System_Memory"] }
 windows-core = "0.62"
 wry = "0.58.2"
 
