@@ -1,5 +1,7 @@
-//! Download queue running yt-dlp in the background, with the signed-in
-//! session's cookies handed over in a temporary cookies.txt.
+//! Download queue. Videos go through yt-dlp, with the signed-in session's
+//! cookies handed over in a temporary cookies.txt. Pictures (which yt-dlp
+//! can't get) are saved straight from the image links the page shows, with
+//! Windows' own curl.exe.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -28,6 +30,12 @@ pub struct Item {
     pub files: Vec<String>,
     pub error: String,
     pub added: u64,
+    /// Picture links for a picture download; empty for a yt-dlp download.
+    #[serde(default)]
+    pub media: Vec<String>,
+    /// File name stem for pictures, e.g. "nasa - DgqSvVqn29N".
+    #[serde(default)]
+    pub name: String,
     #[serde(skip)]
     cookies: Option<String>,
 }
@@ -96,6 +104,27 @@ impl Downloads {
         self.pump(dir, ytdlp_custom);
     }
 
+    /// Queues pictures taken from a post: saved as "<name> (1).jpg", "<name> (2).jpg"...
+    pub fn add_pictures(&self, page_url: String, platform: Option<String>, name: String, media: Vec<String>, dir: PathBuf, ytdlp_custom: String) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.items.insert(0, Item {
+                id: new_id(),
+                title: format!("{} ({} picture{})", name, media.len(), if media.len() == 1 { "" } else { "s" }),
+                url: page_url,
+                platform,
+                status: "queued".into(),
+                added: now_ms(),
+                media,
+                name,
+                ..Default::default()
+            });
+            g.items.truncate(200);
+        }
+        (self.notify)();
+        self.pump(dir, ytdlp_custom);
+    }
+
     pub fn retry(&self, id: &str, cookies: Option<String>, dir: PathBuf, ytdlp_custom: String) {
         {
             let mut g = self.inner.lock().unwrap();
@@ -145,7 +174,7 @@ impl Downloads {
                 }
                 let Some(it) = g.items.iter_mut().rev().find(|i| i.status == "queued") else { return };
                 it.status = "running".into();
-                let job = (it.id.clone(), it.url.clone(), it.cookies.take());
+                let job = (it.id.clone(), it.url.clone(), it.cookies.take(), it.media.clone(), it.name.clone());
                 g.running += 1;
                 job
             };
@@ -153,7 +182,11 @@ impl Downloads {
             let me = self.clone();
             let (dir, custom) = (dir.clone(), ytdlp_custom.clone());
             std::thread::spawn(move || {
-                let result = me.run(&job.0, &job.1, job.2, &dir, &custom);
+                let result = if job.3.is_empty() {
+                    me.run(&job.0, &job.1, job.2, &dir, &custom)
+                } else {
+                    me.run_pictures(&job.0, &job.1, &job.3, &job.4, &dir)
+                };
                 {
                     let mut g = me.inner.lock().unwrap();
                     g.running -= 1;
@@ -186,8 +219,89 @@ impl Downloads {
         (self.notify)();
     }
 
+    fn run_pictures(&self, id: &str, page_url: &str, media: &[String], name: &str, dir: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let stem = safe_name(name);
+        let referer = page_url.split('/').take(3).collect::<Vec<_>>().join("/") + "/";
+        let mut saved = 0;
+        let mut last_err = String::new();
+        for (i, url) in media.iter().enumerate() {
+            if !url.starts_with("https://") {
+                continue;
+            }
+            let file = if media.len() == 1 { format!("{stem}.{}", ext_of(url)) } else { format!("{stem} ({}).{}", i + 1, ext_of(url)) };
+            let dest = unique_path(&dir.join(file));
+            let mut cmd = Command::new("curl.exe");
+            cmd.args(["-sS", "-L", "--fail", "--retry", "2", "--max-time", "120", "-e", &referer, "-o"])
+                .arg(&dest)
+                .arg("--")
+                .arg(url)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .creation_flags(CREATE_NO_WINDOW);
+            let mut child = cmd.spawn().map_err(|e| format!("curl is not available: {e}"))?;
+            let mut stderr = child.stderr.take().unwrap();
+            let err_thread = std::thread::spawn(move || {
+                let mut s = String::new();
+                let _ = stderr.read_to_string(&mut s);
+                s
+            });
+            // Kept in `procs` while it runs, so Cancel can stop it.
+            self.inner.lock().unwrap().procs.insert(id.to_string(), child);
+            let status = loop {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let mut g = self.inner.lock().unwrap();
+                match g.procs.get_mut(id).map(|c| c.try_wait()) {
+                    Some(Ok(Some(st))) => break Some(st),
+                    Some(Ok(None)) => continue,
+                    _ => break None,
+                }
+            };
+            self.inner.lock().unwrap().procs.remove(id);
+            let err = err_thread.join().unwrap_or_default();
+            if self.inner.lock().unwrap().items.iter().any(|it| it.id == id && it.status != "running") {
+                let _ = std::fs::remove_file(&dest);
+                return Err("Cancelled".into());
+            }
+            if status.is_some_and(|st| st.success()) {
+                saved += 1;
+                let f = dest.to_string_lossy().to_string();
+                let pct = (i + 1) as f64 * 100.0 / media.len() as f64;
+                self.update(id, |it| {
+                    it.files.push(f);
+                    it.percent = pct;
+                });
+            } else {
+                let _ = std::fs::remove_file(&dest);
+                last_err = err.trim().trim_start_matches("curl: ").to_string();
+            }
+        }
+        match saved {
+            0 => Err(if last_err.is_empty() { "No pictures could be saved".into() } else { last_err }),
+            n if n < media.len() => Err(format!("Saved {n} of {} pictures: {last_err}", media.len())),
+            _ => Ok(()),
+        }
+    }
+
+    /// yt-dlp as set up, or fetched now the first time a video is downloaded.
+    fn ytdlp_or_fetch(&self, id: &str, custom: &str) -> Result<Ytdlp, String> {
+        static FETCHING: Mutex<()> = Mutex::new(());
+        if let Some(b) = self.find_ytdlp(custom) {
+            return Ok(b);
+        }
+        let _one_at_a_time = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = self.find_ytdlp(custom) {
+            return Ok(b);
+        }
+        self.update(id, |it| it.title = "Setting up yt-dlp (first download only)…".into());
+        let b = self.fetch_ytdlp().map_err(|e| format!("Couldn't set up yt-dlp: {e}"))?;
+        self.update(id, |it| it.title.clear());
+        Ok(b)
+    }
+
     fn run(&self, id: &str, url: &str, cookies: Option<String>, dir: &Path, custom: &str) -> Result<(), String> {
-        let bin = self.find_ytdlp(custom).ok_or("yt-dlp is not installed. Get it in Settings → Downloads.")?;
+        let bin = self.ytdlp_or_fetch(id, custom)?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let cookie_file = match cookies {
             Some(text) => {
@@ -322,6 +436,51 @@ impl Downloads {
         }
         std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
         self.find_ytdlp("").ok_or_else(|| "yt-dlp was saved but doesn't run".into())
+    }
+}
+
+/// A file name Windows accepts, from an author and post id.
+fn safe_name(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches('.').to_string();
+    let cleaned: String = cleaned.chars().take(100).collect();
+    if cleaned.is_empty() { "picture".into() } else { cleaned }
+}
+
+/// The image type from a link's path, e.g. ".../photo.jpeg?sig=..." -> "jpeg".
+fn ext_of(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    for e in ["jpeg", "jpg", "png", "webp", "heic", "avif", "gif"] {
+        if path.ends_with(&format!(".{e}")) {
+            return e;
+        }
+    }
+    "jpg"
+}
+
+/// `path`, or "name (2).ext" and so on if that file already exists.
+fn unique_path(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = path.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    (2..).map(|n| path.with_file_name(format!("{stem} [{n}].{ext}"))).find(|p| !p.exists()).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn picture_names() {
+        assert_eq!(ext_of("https://p16.tiktokcdn.com/a/b~tplv-photomode-image.jpeg?x=1"), "jpeg");
+        assert_eq!(ext_of("https://scontent.cdninstagram.com/v/t51/123_n.jpg?stp=dst-jpg"), "jpg");
+        assert_eq!(ext_of("https://x/y/z"), "jpg");
+        assert_eq!(safe_name("nasa - Dg:qS/v?"), "nasa - Dg_qS_v_");
+        assert_eq!(safe_name("  "), "picture");
     }
 }
 

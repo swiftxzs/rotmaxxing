@@ -1,6 +1,7 @@
 // Runs inside the TikTok and Instagram pages (top frame only). Hides
-// sponsored posts and the parts of each site turned off in Settings, reports
-// in-page navigation, and forwards RotMaxxing's keyboard shortcuts.
+// sponsored posts and the parts of each site turned off in Settings, adds a
+// download button to posts and videos, reports in-page navigation, and
+// forwards RotMaxxing's keyboard shortcuts.
 (() => {
   if (window.__rotmaxxing) return;
   window.__rotmaxxing = true;
@@ -11,6 +12,16 @@
   const site = /(^|\.)tiktok\.com$/.test(host) ? 'tiktok' : /(^|\.)instagram\.com$/.test(host) ? 'instagram' : null;
   if (!site) return;
   const post = (msg) => { try { window.ipc.postMessage(JSON.stringify(msg)); } catch (e) { /* host gone */ } };
+
+  // Styles for the download buttons (see Download buttons below).
+  const DL_CSS = `.rm-dl{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:center;cursor:pointer;
+color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .15s}
+.rm-dl:hover{transform:scale(1.08);background:#7c4dff!important;opacity:1!important}
+.rm-dl.rm-busy{animation:rm-pulse .7s ease-in-out infinite;background:#7c4dff!important}
+@keyframes rm-pulse{50%{opacity:.45}}
+.rm-dl-ig{position:absolute;top:10px;right:10px;z-index:30;width:34px;height:34px;background:rgba(0,0,0,.55);opacity:.85}
+.rm-dl-tt{width:48px;height:48px;margin:6px auto 10px;background:rgba(84,84,84,.5);flex:none}
+.rm-dl-tt svg{width:22px;height:22px}`;
 
   let filters = window.__RD_DEFAULT_FILTERS || {};
   try { filters = JSON.parse(localStorage.getItem(STORE_KEY)) || filters; } catch (e) { /* keep defaults */ }
@@ -35,6 +46,7 @@
       }
     }
     r.push(`[${HIDDEN_ATTR}]{display:none!important}`);
+    r.push(DL_CSS);
     return r.join('\n');
   }
 
@@ -176,6 +188,177 @@
     fullScan = true;
     flush();
   };
+
+  // ---- Download buttons ---------------------------------------------------------
+  // Videos are handed to yt-dlp by their post link. Pictures are taken from the
+  // full-size images the page already shows (yt-dlp can't download pictures).
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" ' +
+    'stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>';
+
+  function makeButton(cls, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'rm-dl ' + cls;
+    b.title = 'Download';
+    b.setAttribute('aria-label', 'Download');
+    b.innerHTML = ICON;
+    // Keep the sites' own handlers (double-tap to like, tap to pause) out of it.
+    for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'dblclick', 'touchstart']) {
+      b.addEventListener(t, (e) => e.stopPropagation(), true);
+    }
+    b.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (b.classList.contains('rm-busy')) return;
+      b.classList.add('rm-busy');
+      try { await onClick(); } catch (err) { post({ t: 'dl', url: '', images: [] }); }
+      setTimeout(() => b.classList.remove('rm-busy'), 1500);
+    }, true);
+    return b;
+  }
+
+  const largest = (img) => {
+    let best = img.currentSrc || img.src;
+    let bw = 0;
+    for (const part of (img.srcset || '').split(/,\s+/)) {
+      const [u, w] = part.trim().split(/\s+/);
+      const n = parseInt(w, 10) || 0;
+      if (u && n > bw) { bw = n; best = u; }
+    }
+    try { return new URL(best, location.href).href; } catch (e) { return ''; }
+  };
+  const pathKey = (u) => { try { return new URL(u).pathname; } catch (e) { return u; } };
+  const box = (el) => el.getBoundingClientRect();
+
+  // -- Instagram: a button on the top-right of each post's picture or video.
+  // The highest ancestor with the same box as the media is the post's frame.
+  // Carousel slides sit in a narrow strip (the list is 1px wide), so narrower
+  // wrappers of the same height are climbed past to reach the carousel's window.
+  function frameOf(media) {
+    const r0 = box(media);
+    let f = media;
+    for (let e = media.parentElement; e && e !== document.body; e = e.parentElement) {
+      const r = box(e);
+      if (Math.abs(r.height - r0.height) > 3 || r.width > r0.width + 3) break;
+      if (Math.abs(r.width - r0.width) <= 3) f = e;
+    }
+    return f;
+  }
+
+  const IG_POST = /\/(p|reel|reels|tv)\/[\w-]+/;
+  function igPostUrl(frame) {
+    const art = frame.closest('article');
+    if (art) {
+      const a = art.querySelector('a[href*="/p/"] time, a[href*="/reel/"] time');
+      const link = (a && a.closest('a')) || art.querySelector('a[href*="/p/"], a[href*="/reel/"]');
+      if (link) return new URL(link.getAttribute('href'), location.href).href.split('?')[0];
+    }
+    return IG_POST.test(location.pathname) ? location.href.split('?')[0] : '';
+  }
+  function igName(url, frame) {
+    const m = url.match(/instagram\.com\/(?:([\w.]+)\/)?(?:p|reel|reels|tv)\/([\w-]+)/);
+    let author = m && m[1];
+    if (!author) {
+      const scope = frame.closest('article') || frame.closest('[role="dialog"]') || document;
+      const a = [...scope.querySelectorAll('a[href]')].find((x) => /^\/[\w.]+\/$/.test(x.getAttribute('href')));
+      author = a && a.getAttribute('href').replace(/\//g, '');
+    }
+    return (author ? author + ' - ' : 'instagram - ') + (m ? m[2] : Date.now());
+  }
+  // The carousel's own arrow buttons: small, vertically centred, at an edge.
+  function carouselArrow(frame, side) {
+    const f = box(frame);
+    const scope = frame.parentElement || frame;
+    return [...scope.querySelectorAll('button')].find((b) => {
+      if (b.classList.contains('rm-dl')) return false;
+      const r = box(b);
+      if (!r.width || r.width > 64 || r.height > 64) return false;
+      const cy = r.top + r.height / 2;
+      if (cy < f.top + f.height * 0.3 || cy > f.top + f.height * 0.7) return false;
+      return side === 'next' ? r.right > f.right - 80 && r.right <= f.right + 4 : r.left < f.left + 80 && r.left >= f.left - 4;
+    });
+  }
+  async function igDownload(frame) {
+    const url = igPostUrl(frame);
+    const images = new Map();
+    let video = false;
+    const collect = () => {
+      const slides = frame.querySelectorAll('li');
+      for (const slide of slides.length ? slides : [frame]) {
+        if (slide.querySelector('video')) { video = true; continue; } // its picture is just the video's cover
+        for (const img of slide.querySelectorAll('img')) {
+          if (box(img).width < 150 || img.closest('a[href*="/p/"], a[href*="/reel/"]')) continue;
+          const u = largest(img);
+          if (u.startsWith('https://')) images.set(pathKey(u), u);
+        }
+      }
+    };
+    collect();
+    // Instagram loads carousel slides as you reach them: step through, then back.
+    let steps = 0;
+    for (let next; steps < 20 && (next = carouselArrow(frame, 'next')); steps++) { next.click(); await sleep(450); collect(); }
+    for (let i = 0, prev; i < steps && (prev = carouselArrow(frame, 'prev')); i++) { prev.click(); await sleep(150); }
+    post({ t: 'dl', url, video: video && !!url, images: [...images.values()], name: igName(url, frame) });
+  }
+  function igScan() {
+    for (const m of document.querySelectorAll('img, video')) {
+      const r = box(m);
+      if (r.width < 280 || r.height < 200 || m.closest('a[href*="/p/"], a[href*="/reel/"], header, nav')) continue;
+      if (!m.closest('article, [role="dialog"], main')) continue;
+      if (m.closest('main') && !m.closest('article, [role="dialog"]') && !IG_POST.test(location.pathname)) continue;
+      const frame = frameOf(m);
+      if (frame.querySelector(':scope > .rm-dl') || frame.closest('.rm-dl-frame')?.querySelector('.rm-dl')) continue;
+      if (getComputedStyle(frame).position === 'static') frame.style.position = 'relative';
+      frame.classList.add('rm-dl-frame');
+      frame.appendChild(makeButton('rm-dl-ig', () => igDownload(frame)));
+    }
+  }
+
+  // -- TikTok: a button under Share, for whichever video or photo post is playing.
+  function ttCurrent() {
+    const fromUrl = location.pathname.match(/^\/@([^/]+)\/(video|photo)\/(\d+)/);
+    const author = fromUrl ? fromUrl[1] :
+      (document.querySelector('[data-e2e="anchoring-description-layer"] a[href^="/@"], [data-e2e="browse-username"], a[data-e2e="video-author-avatar"]')
+        ?.getAttribute('href') || '').replace(/^\/@/, '').split(/[/?]/)[0];
+    const idEl = document.querySelector('[data-e2e="anchoring-player-column"] [id^="xgwrapper-"]') || document.querySelector('[data-more-menu-item-id]');
+    const id = fromUrl ? fromUrl[3] : (idEl && (idEl.getAttribute('data-more-menu-item-id') || idEl.id.split('-').pop()));
+    const photoBox = [...document.querySelectorAll('[class*="DivPhotoPlayerContainer"]')].sort((a, b) => box(b).height - box(a).height)[0];
+    return { author, id, photoBox: photoBox && box(photoBox).height > 100 ? photoBox : null };
+  }
+  async function ttDownload() {
+    const { author, id, photoBox } = ttCurrent();
+    if (!id) { post({ t: 'dl', url: '', images: [] }); return; }
+    const name = (author || 'tiktok') + ' - ' + id;
+    if (photoBox) {
+      const slides = [...photoBox.querySelectorAll('.swiper-slide:not(.swiper-slide-duplicate)')]
+        .sort((a, b) => (+a.dataset.swiperSlideIndex || 0) - (+b.dataset.swiperSlideIndex || 0));
+      const images = new Map();
+      for (const s of slides.length ? slides : [photoBox]) {
+        for (const img of s.querySelectorAll('img')) { const u = largest(img); if (u.startsWith('https://')) images.set(pathKey(u), u); }
+      }
+      post({ t: 'dl', url: `https://www.tiktok.com/@${author}/photo/${id}`, images: [...images.values()], name });
+    } else {
+      post({ t: 'dl', url: `https://www.tiktok.com/@${author || 'tiktok'}/video/${id}`, video: true, images: [], name });
+    }
+  }
+  function ttScan() {
+    for (const share of document.querySelectorAll('[data-e2e="share-icon"]')) {
+      if (!box(share).width) continue;
+      // Climb to the share button's own slot in the like/comment/share column.
+      let slot = share;
+      while (slot.parentElement && !slot.parentElement.querySelector('[data-e2e="like-icon"], [data-e2e="comment-icon"]')) slot = slot.parentElement;
+      const column = slot.parentElement;
+      if (!column || column.querySelector(':scope > .rm-dl')) continue;
+      slot.after(makeButton('rm-dl-tt', ttDownload));
+    }
+  }
+
+
+  setInterval(() => {
+    if (document.hidden || !document.body) return;
+    if (site === 'instagram') igScan(); else ttScan();
+  }, 1000);
 
   // ---- In-page navigation (both sites are single-page apps) -------------------
   let lastUrl = '';

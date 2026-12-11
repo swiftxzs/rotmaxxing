@@ -52,11 +52,16 @@ which does the same for YouTube.
 - An optional daily limit that pauses the app when you reach it
 
 **Downloads**
-- Press <kbd>Ctrl</kbd>+<kbd>D</kbd> on any post or video, or paste a link
-- Uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) with your signed-in session,
-  so private and login-only posts work
-- yt-dlp can be fetched from inside the app; it's kept only if its SHA-256
-  matches the published checksum
+- A **download button on every post and video**: under Share on TikTok, on the
+  top-right of the picture or video on Instagram. One click saves it.
+- **Videos** in the best quality, through [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+  with your signed-in session, so private and login-only posts work
+- **Pictures** at full size: Instagram photos and whole carousels, TikTok photo posts
+- Or press <kbd>Ctrl</kbd>+<kbd>D</kbd> on whatever is on screen, or paste a link
+- Saved to `Downloads\RotMaxxing` (changeable in Settings) as
+  `author - post id.ext`
+- yt-dlp is set up automatically on your first video download; it's kept only
+  if its SHA-256 matches the published checksum
 
 **Everything else**
 - Both apps side by side in a sidebar, each with its own sign-in kept on your computer
@@ -172,10 +177,10 @@ wry doesn't expose: request blocking, suspending hidden views, and full-screen v
 | --- | --- |
 | `src/main.rs` | Window, views, page switching, sleep/close of hidden apps, messages from the UI, screen time |
 | `src/win.rs` | WebView2 and Windows calls: request blocking, full screen, suspend/resume, dialogs |
-| `src/downloads.rs` | yt-dlp queue, cookies export for signed-in downloads, fetching yt-dlp with checksum check |
+| `src/downloads.rs` | Download queue: videos through yt-dlp (with cookies for signed-in downloads), pictures with curl, fetching yt-dlp with checksum check |
 | `src/platforms.rs` | Site URLs, sign-in hosts and the blocklist (with tests) |
 | `src/store.rs` | Settings, screen time and download history as JSON |
-| `ui/` | The app's UI, and `site.js`, the filter script injected into both sites |
+| `ui/` | The app's UI, and `site.js`, injected into both sites: filters, ad skipping, download buttons |
 | `installer/` | The .msi installer (WiX): per-user install, shortcuts, upgrades, uninstall |
 | `electron/` | The first version, built on Electron, kept for comparison |
 

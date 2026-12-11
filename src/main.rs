@@ -477,6 +477,29 @@ impl App {
                             }
                         }
                     }
+                    // A download button on a post or video was clicked.
+                    Some("dl") => {
+                        let url = msg["url"].as_str().unwrap_or("").to_string();
+                        let pictures: Vec<String> = msg["images"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|v| v.as_str()).filter(|u| platforms::is_media_url(u)).take(60).map(String::from).collect())
+                            .unwrap_or_default();
+                        let video = msg["video"].as_bool().unwrap_or(false) && platforms::is_post_url(&url);
+                        if !pictures.is_empty() {
+                            let name = msg["name"].as_str().unwrap_or("").to_string();
+                            let n = pictures.len();
+                            self.dl.add_pictures(url.clone(), Some(id.into()), name, pictures, self.download_dir(), self.settings.str("ytdlpPath"));
+                            if !video {
+                                self.toast(&format!("Downloading {n} picture{}", if n == 1 { "" } else { "s" }));
+                            }
+                        }
+                        if video {
+                            self.add_download(url, Some(id));
+                            self.toast("Downloading video");
+                        } else if msg["images"].as_array().is_none_or(|a| a.is_empty()) {
+                            self.toast("Couldn't find anything to download in this post");
+                        }
+                    }
                     Some("key") if self.page == id => {
                         let k = msg["k"].as_str().unwrap_or("").to_string();
                         self.key(&k);

@@ -117,6 +117,21 @@ pub fn host_of(url: &str) -> Option<String> {
     Some(host.to_ascii_lowercase())
 }
 
+/// The sites' own image servers: the only places in-page picture downloads may
+/// come from, so a page script can't make RotMaxxing save arbitrary files.
+const MEDIA_HOSTS: &[&str] = &["tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com", "ibyteimg.com", "cdninstagram.com", "fbcdn.net"];
+
+pub fn is_media_url(url: &str) -> bool {
+    url.starts_with("https://") && host_of(url).is_some_and(|h| matches_any(&h, MEDIA_HOSTS))
+}
+
+/// A post or video page on TikTok or Instagram, which yt-dlp can download.
+pub fn is_post_url(url: &str) -> bool {
+    url.starts_with("https://")
+        && host_of(url).is_some_and(|h| matches_any(&h, &["tiktok.com", "instagram.com"]))
+        && ["/video/", "/photo/", "/p/", "/reel/", "/reels/", "/tv/"].iter().any(|p| url.contains(p))
+}
+
 fn matches_any(host: &str, list: &[&str]) -> bool {
     list.iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
 }
@@ -136,6 +151,19 @@ pub fn encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn download_links() {
+        assert!(is_media_url("https://p16-common-sign.tiktokcdn.com/x.jpeg?sig=1"));
+        assert!(is_media_url("https://scontent-sin6-1.cdninstagram.com/v/a.jpg"));
+        assert!(!is_media_url("https://evil.example/tiktokcdn.com/a.jpg"));
+        assert!(!is_media_url("https://tiktokcdn.com.evil.example/a.jpg"));
+        assert!(!is_media_url("http://p16.tiktokcdn.com/a.jpg"));
+        assert!(is_post_url("https://www.tiktok.com/@a/video/123"));
+        assert!(is_post_url("https://www.instagram.com/nasa/p/DgqSvVqn29N/"));
+        assert!(!is_post_url("https://www.tiktok.com/foryou"));
+        assert!(!is_post_url("https://example.com/p/x"));
+    }
+
     #[test]
     fn hosts() {
         assert_eq!(host_of("https://www.TikTok.com/@a?x=1").as_deref(), Some("www.tiktok.com"));
