@@ -2,7 +2,7 @@
 
 <p align="center">
   TikTok and Instagram in one light desktop window for Windows.<br>
-  No sponsored posts, less noise, screen time limits and downloads built in.<br>
+  No ads, no tracking, no sponsored posts. Auto next, downloads and screen time limits built in.<br>
   One ~1 MB exe, written in Rust on Windows' built-in WebView2.
 </p>
 
@@ -26,7 +26,7 @@
 ## Why
 
 I wanted TikTok and Instagram on my desktop without keeping browser tabs open,
-without sponsored posts, and without a 300 MB Electron app sitting in memory.
+without ads, sponsored posts or tracking, and without a 300 MB Electron app sitting in memory.
 RotMaxxing shows the real websites, so sign-in and everything else works as
 usual, and adds what the sites don't have on top.
 
@@ -36,12 +36,18 @@ which does the same for YouTube.
 ## Features
 
 **Auto next**
-- When a video or reel ends, the next post starts on its own. Turn it off in Settings
+- When a video or reel ends, the next post starts on its own, in the feed or in picture
+  in picture. On by default; turn it off in **Settings → General → Auto next**
 
 **No ads, no tracking**
-- Ad, pixel and analytics requests are cancelled before they load, and so is the sites' own
-  telemetry: TikTok's event logging and monitoring, and Instagram's logging and metrics beacons
-- Common third-party ad and tracking networks are blocked too
+- Ad, pixel and analytics requests are cancelled before they load
+- The sites' own telemetry is blocked too: TikTok's event logging (every view, scroll and tap)
+  and performance monitoring, Instagram's logging and metrics beacons, and Instagram passing
+  your sign-in on to Facebook
+- Common third-party ad and tracking networks (Google ads and analytics, Meta pixel, Criteo,
+  Taboola, Amazon ads and others) are blocked everywhere
+- Only tracking is blocked: the feeds, videos and the sites' security checks still load, so
+  both sites work as usual
 - Sponsored posts are hidden from both feeds. TikTok ads are taken out of the feed before
   they load, so they never play
 - A shield in the bottom bar counts what was blocked
@@ -58,8 +64,9 @@ which does the same for YouTube.
 - An optional daily limit that pauses the app when you reach it
 
 **Downloads**
-- A **download button on every post and video**: under Share on TikTok, on the
-  top-right of the picture or video on Instagram. One click saves it.
+- A **download button on every post and video**: under Share in TikTok's feed, after Save
+  in TikTok's full-screen viewer, and on the top-right of the picture or video on
+  Instagram. One click saves it.
 - **Videos** in the best quality, through [yt-dlp](https://github.com/yt-dlp/yt-dlp)
   with your signed-in session, so private and login-only posts work
 - **Pictures** at full size: Instagram photos and whole carousels, TikTok photo posts
@@ -72,7 +79,9 @@ which does the same for YouTube.
 **Everything else**
 - Both apps one click apart in a slim bottom bar, so the sites get almost the whole window,
   each with its own sign-in kept on your computer
-- Picture in picture for any video, with next and previous buttons to skip to the next post without leaving it. Full screen, zoom, back and forward
+- Picture in picture for any video, with next and previous buttons to skip to another post
+  without leaving it. The floating window carries the RotMaxxing icon
+- Full screen, zoom, back and forward
 - A search bar that takes searches, `@usernames` or links
 - Links to other websites open in your normal browser
 
@@ -93,6 +102,8 @@ in any app; RotMaxxing's own process uses about 4 MB. What it does about the res
 - **Minimized = low memory**, while audio keeps playing.
 - **Cheap filters.** The sponsored-post filter only reads content added since
   its last pass; ad blocking only inspects requests that match the blocklist.
+- **Ads never load.** TikTok ads are taken out of the feed data, so no ad video
+  is ever downloaded or played.
 
 Measured on Windows 11 (private memory of all processes, CPU used over 15 s):
 
@@ -183,11 +194,11 @@ wry doesn't expose: request blocking, suspending hidden views, and full-screen v
 | Path | What it does |
 | --- | --- |
 | `src/main.rs` | Window, views, page switching, sleep/close of hidden apps, messages from the UI, screen time |
-| `src/win.rs` | WebView2 and Windows calls: request blocking, full screen, suspend/resume, dialogs |
+| `src/win.rs` | WebView2 and Windows calls: request blocking, full screen, suspend/resume, the picture-in-picture icon, dialogs |
 | `src/downloads.rs` | Download queue: videos through yt-dlp (with cookies for signed-in downloads), pictures with curl, fetching yt-dlp with checksum check |
-| `src/platforms.rs` | Site URLs, sign-in hosts and the blocklist (with tests) |
+| `src/platforms.rs` | Site URLs, sign-in hosts, and the ad, telemetry and tracker blocklist (with tests) |
 | `src/store.rs` | Settings, screen time and download history as JSON |
-| `ui/` | The app's UI, and `site.js`, injected into both sites: filters, ad skipping, download buttons |
+| `ui/` | The app's UI, and `site.js`, injected into both sites: filters, removing ads from TikTok's feed, auto next, picture-in-picture skip buttons, download buttons |
 | `installer/` | The .msi installer (WiX): per-user install, shortcuts, upgrades, uninstall |
 | `electron/` | The first version, built on Electron, kept for comparison |
 
@@ -197,6 +208,13 @@ Your data stays on your computer: settings, screen time and download history in
 ## Known limits
 
 - Windows only: the ad blocking and sleep features call WebView2 directly.
+- In Task Manager, newer versions of Windows 11 list the browser engine as its own
+  **Microsoft Edge WebView2** group next to RotMaxxing instead of inside it. Windows decides
+  this grouping and WebView2 has no setting for it; the entries inside are labelled
+  *WebView2: TikTok…* or *…RotMaxxing*. Avoiding it would mean bundling a 150+ MB private copy
+  of the engine, which would lose Windows' automatic security updates for it.
+- Picture in picture shows the site's address (*tiktok.com*, *instagram.com*) in its corner;
+  the browser engine draws it and it can't be changed.
 - The sponsored and suggested filters match English labels plus a few common
   translations. If TikTok or Instagram change their pages, the selectors in
   `ui/site.js` may need updating.
