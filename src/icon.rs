@@ -1,5 +1,5 @@
-//! The app icon (rounded square, coral-to-violet gradient, white play mark),
-//! drawn in code so the exe carries no image files.
+// The app icon (rounded square, coral-to-violet gradient, white play mark),
+// drawn in code so the exe carries no image files.
 
 pub fn rgba(size: u32) -> Vec<u8> {
     let s = size as f32;

@@ -3,14 +3,20 @@
 <p align="center">
   TikTok and Instagram in one light desktop window for Windows.<br>
   No sponsored posts, less noise, screen time limits and downloads built in.<br>
-  One ~850 KB exe, written in Rust on Windows' built-in WebView2.
+  One ~1 MB exe, written in Rust on Windows' built-in WebView2.
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6" alt="Windows">
   <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20WebView2-B7410E" alt="Rust and WebView2">
-  <img src="https://img.shields.io/badge/exe-~850%20KB-success" alt="exe size">
+  <img src="https://img.shields.io/badge/exe-~1%20MB-success" alt="exe size">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+</p>
+
+<p align="center">
+  <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-RotMaxxing.exe-7c4dff?style=for-the-badge&logo=windows&logoColor=white" alt="Download RotMaxxing for Windows" height="44"></a>
+  <br>
+  <sub>Windows 10 / 11 · 64-bit · ~1 MB · <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip">.zip</a> · <a href="https://github.com/swiftxzs/rotmaxxing/releases">all releases</a></sub>
 </p>
 
 <p align="center">
@@ -83,7 +89,7 @@ Measured on Windows 11 (private memory of all processes, CPU used over 15 s):
 | Instagram open | 371–417 MB, 6.2 s CPU | 345 MB, 1.5–2.8 s CPU |
 | TikTok Explore open | 700–780 MB, 8.6 s CPU | 674–851 MB*, 3.7–6.3 s CPU |
 | Both open, hidden one closed | — | 70–120 MB less than keeping it |
-| Size on disk | — | 858 KB exe (the Electron version's runtime is 326 MB) |
+| Size on disk | — | ~1 MB exe including its icon (the Electron version's runtime is 326 MB) |
 
 \* TikTok varies by about ±100 MB between runs depending on which videos it serves.
 
@@ -103,13 +109,17 @@ Measured on Windows 11 (private memory of all processes, CPU used over 15 s):
 
 ## Download
 
-Get **RotMaxxing.exe** from the [latest release](https://github.com/swiftxzs/rotmaxxing/releases/latest)
-and run it. Nothing to install: it uses the WebView2 that comes with Windows 11
-(on Windows 10, install the
-[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) first).
+1. **[Download RotMaxxing.exe](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe)** (or the [.zip](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip) if your browser blocks .exe files).
+2. Double-click it. There's no installer: it runs from wherever you save it.
+3. The first time, Windows may show *"Windows protected your PC"* because the exe
+   isn't code-signed. Click **More info** → **Run anyway**.
 
-The exe isn't code-signed, so Windows SmartScreen may warn the first time:
-choose *More info* → *Run anyway*, or build it yourself from source below.
+Needs WebView2, which comes with Windows 11. On Windows 10, install the
+[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) first if it doesn't start.
+
+Want to check the file? Each [release](https://github.com/swiftxzs/rotmaxxing/releases)
+lists its SHA-256; compare it with `Get-FileHash .\RotMaxxing.exe` in PowerShell.
+Or build it yourself from source below.
 
 ## Build and run
 
