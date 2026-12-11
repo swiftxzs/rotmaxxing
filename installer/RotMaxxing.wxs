@@ -1,0 +1,79 @@
+<!--
+  RotMaxxing installer (WiX Toolset 5). Build with installer/build.ps1.
+
+  Installs for the current user only, so it needs no admin rights or UAC prompt:
+  %LOCALAPPDATA%\Programs\RotMaxxing\RotMaxxing.exe, a Start menu shortcut,
+  an optional desktop shortcut, and an entry in Settings > Apps for uninstalling.
+  Installing a newer version replaces the old one. Uninstalling leaves your
+  sign-ins and settings (%APPDATA%\RotMaxxing, %LOCALAPPDATA%\RotMaxxing) alone.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="RotMaxxing"
+           Manufacturer="RotMaxxing contributors"
+           Version="$(Version)"
+           UpgradeCode="d7652952-9cce-4c99-a9e6-aa806fb184a2"
+           Scope="perUser"
+           Compressed="yes"
+           Language="1033">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of RotMaxxing is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon" SourceFile="$(ExePath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/swiftxzs/rotmaxxing" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/swiftxzs/rotmaxxing/issues" />
+
+    <!-- Wizard: welcome, license, install, finish (with a "Launch" checkbox). -->
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch RotMaxxing" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#RotMaxxingExe]" />
+    <CustomAction Id="LaunchApp" DllEntry="WixShellExec" Impersonate="yes"
+                  BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApp"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="RotMaxxing" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="RotMaxxing">
+      <Component Id="App" Directory="INSTALLFOLDER" Guid="d1f1ba42-fd70-45da-9922-05502732f7d1">
+        <File Id="RotMaxxingExe" Source="$(ExePath)" Name="RotMaxxing.exe" />
+        <RegistryValue Root="HKCU" Key="Software\RotMaxxing" Name="InstallDir"
+                       Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+      </Component>
+
+      <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
+        <Shortcut Id="StartMenuLink" Name="RotMaxxing"
+                  Description="TikTok and Instagram in one light window"
+                  Target="[#RotMaxxingExe]" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\RotMaxxing" Name="StartMenuShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcut" Directory="DesktopFolder">
+        <Shortcut Id="DesktopLink" Name="RotMaxxing"
+                  Description="TikTok and Instagram in one light window"
+                  Target="[#RotMaxxingExe]" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\RotMaxxing" Name="DesktopShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </Feature>
+
+    <!-- Close a running RotMaxxing before replacing or removing its exe. -->
+    <util:CloseApplication Id="CloseRunningApp" Target="RotMaxxing.exe"
+                           CloseMessage="yes" RebootPrompt="no" />
+  </Package>
+</Wix>

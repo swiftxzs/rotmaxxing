@@ -14,9 +14,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-RotMaxxing.exe-7c4dff?style=for-the-badge&logo=windows&logoColor=white" alt="Download RotMaxxing for Windows" height="44"></a>
+  <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-x64.msi"><img src="https://img.shields.io/badge/Download%20for%20Windows-Installer%20(.msi)-7c4dff?style=for-the-badge&logo=windows&logoColor=white" alt="Download RotMaxxing for Windows" height="44"></a>
   <br>
-  <sub>Windows 10 / 11 · 64-bit · ~1 MB · <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip">.zip</a> · <a href="https://github.com/swiftxzs/rotmaxxing/releases">all releases</a></sub>
+  <sub>Windows 10 / 11 · 64-bit · ~2 MB · no admin needed · <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe">portable .exe</a> · <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip">.zip</a> · <a href="https://github.com/swiftxzs/rotmaxxing/releases">all releases</a></sub>
 </p>
 
 <p align="center">
@@ -109,10 +109,20 @@ Measured on Windows 11 (private memory of all processes, CPU used over 15 s):
 
 ## Download
 
-1. **[Download RotMaxxing.exe](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe)** (or the [.zip](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip) if your browser blocks .exe files).
-2. Double-click it. There's no installer: it runs from wherever you save it.
-3. The first time, Windows may show *"Windows protected your PC"* because the exe
-   isn't code-signed. Click **More info** → **Run anyway**.
+**Installer (recommended)**
+
+1. **[Download RotMaxxing-x64.msi](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-x64.msi)** and open it.
+2. Click through the setup: *Next* → accept the MIT license → *Install*. It installs just for
+   you, so there's no admin prompt. Tick *Launch RotMaxxing* at the end to open it.
+3. You get a Start menu entry and a desktop shortcut. Uninstall any time from
+   **Settings → Apps → Installed apps**. Installing a newer version replaces the old one.
+
+**Portable**: [RotMaxxing.exe](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe) runs from wherever you save it, no setup at all
+(or the [.zip](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip) if your browser blocks .exe files).
+
+Either way, Windows may show *"Windows protected your PC"* the first time because the files
+aren't code-signed. Click **More info** → **Run anyway**. Uninstalling keeps your sign-ins and
+settings, so reinstalling picks up where you left off.
 
 Needs WebView2, which comes with Windows 11. On Windows 10, install the
 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) first if it doesn't start.
@@ -138,6 +148,16 @@ cargo build --release
 `rotmaxxing.exe --start=instagram` opens on Instagram instead of the start page
 set in Settings.
 
+To build the installer too, install the [WiX Toolset](https://wixtoolset.org/) 5
+(`dotnet tool install --global wix --version 5.0.2`, then
+`wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2`) and run:
+
+```powershell
+.\installer\build.ps1
+```
+
+It writes `dist\RotMaxxing-<version>-x64.msi`.
+
 ## How it works
 
 RotMaxxing is one window with three WebView2 views: the app's own UI (sidebar,
@@ -156,6 +176,7 @@ wry doesn't expose: request blocking, suspending hidden views, and full-screen v
 | `src/platforms.rs` | Site URLs, sign-in hosts and the blocklist (with tests) |
 | `src/store.rs` | Settings, screen time and download history as JSON |
 | `ui/` | The app's UI, and `site.js`, the filter script injected into both sites |
+| `installer/` | The .msi installer (WiX): per-user install, shortcuts, upgrades, uninstall |
 | `electron/` | The first version, built on Electron, kept for comparison |
 
 Your data stays on your computer: settings, screen time and download history in
