@@ -1,69 +1,62 @@
 <p align="center">
-  <img src="assets/logo.png" alt="RotMaxxing" width="132">
+  <img src="assets/logo.png" alt="RotMaxxing" width="120">
 </p>
 
 <h1 align="center">RotMaxxing</h1>
 
 <p align="center">
-  Lightweight Windows desktop client for TikTok and Instagram with ad/tracker blocking,<br>
-  downloads, picture in picture, and screen-time tracking.
+  TikTok and Instagram in one lightweight Windows app.<br>
+  Native Rust UI · Ad &amp; tracker blocking · Picture in picture · Downloads · Screen time
 </p>
 
 <p align="center">
   <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-x64.msi"><b>Download Installer (.msi)</b></a>
   · <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe">Portable .exe</a>
   · <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip">.zip</a>
-  · <a href="https://github.com/swiftxzs/rotmaxxing/releases">Releases</a><br>
-  <sub>Windows 10/11 (64-bit) · ~3 MB portable exe · Per-user install (no admin required)</sub>
+  · <a href="https://github.com/swiftxzs/rotmaxxing/releases">All Releases</a><br>
+  <sub>Windows 10 / 11 (64-bit) · ~3 MB portable exe · Per-user install, no admin needed</sub>
 </p>
 
 <p align="center">
   <img src="docs/settings.png" alt="RotMaxxing Settings" width="900">
 </p>
 
-## Features
+## Highlights
 
-- **Single window, bottom bar:** Switch between TikTok and Instagram from one compact bar that adapts to each site's theme colour. Includes a search/URL bar (`@username`, search, or links) and a *For you / Following* toggle.
-- **Ad & tracker blocking:** Block ad networks, Meta/TikTok pixels, and analytics beacons at the WebView2 layer, strips ads from TikTok feed responses before they load, and hides/skips sponsored posts.
-- **Optional feed filters:** Hide suggested posts, Reels tab, Explore (Instagram), LIVE, Shop (TikTok), engagement counts, or switch to grayscale.
-- **Picture in picture (`Ctrl+Shift+P`):** Always-on-top PiP with play/pause, progress bar, seeking, 10-second skips, mute, next/previous post, and floating **Like** & **Save** overlay buttons on both TikTok and Instagram. On TikTok, PiP morphs smoothly at 60 fps (with DWM VSync window resizing) across aspect ratios and supports photo slideshows.
-- **Auto next & Instagram audio:** Optional auto-advance when videos end. Instagram Reels and videos start unmuted unless you mute them.
-- **Downloads (`Ctrl+D`):** In-page download buttons on posts plus link pasting in the Downloads tab. Videos use [yt-dlp](https://github.com/yt-dlp/yt-dlp) (auto-downloaded and SHA-256 verified on first use) with your session cookies; photos and carousels save at full resolution.
-- **Screen time:** Live daily counter in the bottom bar, 7-day chart in Settings, and an optional daily limit with snooze.
-- **Built-in updater:** Checks GitHub Releases via native WinHTTP on launch and every 6 hours, requires a matching SHA-256 digest before installing, and updates cleanly without PowerShell or `curl.exe`.
+- **One window, minimal chrome:** Switch between TikTok and Instagram from a single 40 px bottom bar that adapts to each site's theme colour, with a search/URL bar (`@username`, search, or links) and a *For you / Following* switch.
+- **Ad & tracker blocking:** Blocks ad networks, Meta/TikTok pixels, and telemetry at the WebView2 layer, strips ads out of TikTok feed responses before they load, and hides/skips sponsored posts.
+- **Focus filters & screen time:** Optionally hide Reels, Explore, suggested posts, LIVE, Shop, or engagement counts, switch to grayscale, track daily usage with a 7-day chart, and set a daily time limit.
+- **Picture in picture (`Ctrl+Shift+P`):** Always-on-top PiP with play/pause, progress bar, seeking, 10 s skips, mute, next/previous post, and floating **Like** & **Save** buttons on both sites. On TikTok, PiP morphs smoothly at 60 fps across aspect ratios (DWM VSync) and supports photo slideshows.
+- **Built-in downloads (`Ctrl+D`):** Per-post download button plus link pasting in Downloads. Videos use [yt-dlp](https://github.com/yt-dlp/yt-dlp) (auto-downloaded and SHA-256 verified on first use) with your session cookies; photos and carousels save at full resolution.
+- **Auto next & Instagram audio:** Optional auto-advance when a video finishes. Instagram Reels and videos start unmuted unless you mute them.
+- **Built-in updater:** Checks GitHub Releases via native WinHTTP, enforces a matching SHA-256 digest before installing, and updates cleanly without PowerShell or `curl.exe`.
 
-## Memory
+## Memory & Privacy
 
-RotMaxxing renders its own chrome (bottom bar, Settings, Downloads, dialogs) natively in Rust (`egui`) instead of a third WebView2 view, and uses Windows' built-in WebView2 runtime only for the two websites (~3 MB exe, ~1.6 MB zipped). Sites load lazily when opened and are managed via Settings:
+RotMaxxing renders its own UI (bottom bar, Settings, Downloads, dialogs) natively in Rust with `egui` and only uses Windows' built-in WebView2 runtime for the two websites.
 
-- **Sleep background tab** (on): suspends the inactive site to 0% CPU and lets Windows reclaim RAM.
-- **Close background tab after** (10 min): unloads the inactive renderer process (70–120 MB freed).
-- **Low memory mode** (on): smaller Chromium caches (~80 MB less on TikTok).
-
-An active PiP tab is never paused, suspended, or unloaded when you switch tabs.
+- **Lazy tabs:** Sites don't load until you open them.
+- **Automatic background cleanup:** Inactive tabs pause, sleep (0% CPU), and unload after 10 minutes by default — unless that tab owns an active PiP window.
+- **Low memory mode:** Enables smaller Chromium caches on launch.
+- **Local data only:** Connects only to TikTok, Instagram, and GitHub (updates & `yt-dlp`).
+  - Settings, usage, download history: `%APPDATA%\RotMaxxing`
+  - WebView2 profile & sign-ins: `%LOCALAPPDATA%\RotMaxxing`
+  - Downloads: `Downloads\RotMaxxing` (configurable)
 
 ## Install
 
-1. Run [RotMaxxing-x64.msi](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-x64.msi) (installs per-user with Start menu and desktop shortcuts; uninstall from Windows *Installed apps*).
-2. Or use the standalone [RotMaxxing.exe](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe) / [.zip](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip).
+- **Installer:** Run [RotMaxxing-x64.msi](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-x64.msi) for Start menu and desktop shortcuts (per-user; uninstall via Windows *Installed apps*).
+- **Portable:** Run [RotMaxxing.exe](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe) or extract [RotMaxxing-windows-x64.zip](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip).
 
 Builds are unsigned, so SmartScreen may prompt on first run (*More info → Run anyway*). You can verify the MSI with `Get-FileHash .\RotMaxxing-x64.msi` against the SHA-256 on the release page. Windows 10 users may need the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
-## Data & Privacy
-
-RotMaxxing only connects to TikTok, Instagram, and GitHub (for updates and `yt-dlp`).
-
-- Settings, screen time, download history: `%APPDATA%\RotMaxxing`
-- WebView2 profile & sign-ins: `%LOCALAPPDATA%\RotMaxxing`
-- Downloads: `Downloads\RotMaxxing` (configurable)
-
-## Shortcuts
+## Keyboard Shortcuts
 
 | Keys | Action |
 | --- | --- |
 | `Ctrl+1` / `2` / `3` | TikTok / Instagram / Downloads |
 | `Ctrl+,` | Settings |
-| `Ctrl+L` | Focus search / address bar |
+| `Ctrl+L` | Focus address / search bar |
 | `Ctrl+D` | Download current post |
 | `Ctrl+Shift+P` | Toggle picture in picture |
 | `Alt+←` / `→` | Back / forward |
@@ -71,7 +64,7 @@ RotMaxxing only connects to TikTok, Instagram, and GitHub (for updates and `yt-d
 | `Ctrl+=` / `-` / `0` | Zoom |
 | `F11` | Full screen |
 
-## Building
+## Building from Source
 
 Requires [Rust](https://rustup.rs) (MSVC toolchain) on Windows:
 
@@ -79,30 +72,30 @@ Requires [Rust](https://rustup.rs) (MSVC toolchain) on Windows:
 cargo build --release
 ```
 
-Pass `--start=instagram` (or `tiktok`, `downloads`, `settings`) to override the startup tab.
+Pass `--start=tiktok`, `--start=instagram`, `--start=downloads`, or `--start=settings` to override the startup page.
 
-To build the `.msi` installer (requires [WiX 5](https://wixtoolset.org/) with `WixToolset.UI.wixext` and `WixToolset.Util.wixext`):
+To build the per-user `.msi` (requires [WiX 5](https://wixtoolset.org/) with `WixToolset.UI.wixext` and `WixToolset.Util.wixext`):
 
 ```powershell
 .\installer\build.ps1
 ```
 
-### Structure
+### Architecture
 
 | Path | Role |
 | --- | --- |
 | `src/main.rs` | Window, `egui` event loop, WebView2 site views, tab lifecycle, screen time |
 | `src/ui.rs` | Native Rust `egui` UI (bottom dock, Settings, Downloads, daily limit dialog) |
-| `src/egui_gdi.rs` | Lightweight GDI software rasterizer + Win32 input/clipboard bridge for `egui` |
-| `src/http.rs` | Native WinHTTP HTTPS client (no `curl.exe`) |
-| `src/win.rs` | Win32/WebView2 bindings (blocker, suspend, fullscreen, PiP window sizing) |
-| `src/pip_overlay.rs` | Layered Win32 Like/Save overlay attached to the PiP window |
-| `src/platforms.rs` | Platform URLs, auth hosts, and ad/tracker blocklist |
+| `src/egui_gdi.rs` | Software GDI rasterizer and Win32 input/clipboard bridge for `egui` |
+| `src/pip_overlay.rs` | Layered Win32 Like/Save overlay pinned to the PiP window |
+| `src/win.rs` | Win32 & WebView2 bindings (blocker, suspend, fullscreen, DWM-VSync PiP sizing) |
+| `src/http.rs` | Native WinHTTP HTTPS client (HTTPS-only redirects) |
 | `src/downloads.rs` | Download queue (`yt-dlp` for videos, WinHTTP for photos) |
-| `src/update.rs` | GitHub release checker, SHA-256 verified MSI download, and self-hosted Rust updater |
+| `src/update.rs` | GitHub release check, SHA-256 verified MSI download, and native `--finish-update` runner |
+| `src/platforms.rs` | Site URLs, auth hosts, and ad/tracker blocklist |
 | `src/store.rs` | JSON persistence |
-| `ui/site.js` | Script injected into TikTok and Instagram (filters, PiP mirror, Like/Save, downloads) |
-| `installer/` | Per-user WiX `.msi` definition and build script |
+| `ui/site.js` | Injected page script (feed filters, ad stripping, PiP mirror, Like/Save, download buttons) |
+| `installer/` | WiX `.msi` definition and build script |
 
 ## License
 
