@@ -1,0 +1,159 @@
+<h1 align="center">ReelDesk</h1>
+
+<p align="center">
+  TikTok and Instagram in one light desktop window for Windows.<br>
+  No sponsored posts, less noise, screen time limits and downloads built in.<br>
+  One ~850 KB exe, written in Rust on Windows' built-in WebView2.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6" alt="Windows">
+  <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20WebView2-B7410E" alt="Rust and WebView2">
+  <img src="https://img.shields.io/badge/exe-~850%20KB-success" alt="exe size">
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+</p>
+
+<p align="center">
+  <img src="docs/settings.png" alt="ReelDesk settings" width="900">
+</p>
+
+## Why
+
+I wanted TikTok and Instagram on my desktop without keeping browser tabs open,
+without sponsored posts, and without a 300 MB Electron app sitting in memory.
+ReelDesk shows the real websites, so sign-in and everything else works as
+usual, and adds what the sites don't have on top.
+
+Inspired by [Stream Tube](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop),
+which does the same for YouTube.
+
+## Features
+
+**No ads**
+- Ad, pixel and analytics requests are cancelled before they load
+- Sponsored posts are hidden from both feeds
+- A shield in the top bar counts what was blocked
+
+**Less noise** (each one can be turned on or off)
+- Hide suggested posts, the Reels tab and Explore on Instagram
+- Hide LIVE and Shop on TikTok
+- Hide like, view and follower counts
+- Grayscale mode, to make endless scrolling a little less gripping
+- A *For you / Following* switch to jump straight to the chronological feed
+
+**Screen time**
+- Time spent today on each app in the status bar, and a 7-day chart
+- An optional daily limit that pauses the app when you reach it
+
+**Downloads**
+- Press <kbd>Ctrl</kbd>+<kbd>D</kbd> on any post or video, or paste a link
+- Uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) with your signed-in session,
+  so private and login-only posts work
+- yt-dlp can be fetched from inside the app; it's kept only if its SHA-256
+  matches the published checksum
+
+**Everything else**
+- Both apps side by side in a sidebar, each with its own sign-in kept on your computer
+- Picture in picture for any video, full screen, zoom, back and forward
+- A search bar that takes searches, `@usernames` or links
+- Links to other websites open in your normal browser
+
+## Light on memory and CPU
+
+The pages themselves (TikTok's video feed above all) use most of the memory
+in any app; ReelDesk's own process uses about 4 MB. What it does about the rest:
+
+- **One browser engine for everything.** The app's UI and both sites share a
+  single WebView2 environment, and nothing is bundled.
+- **Lazy loading.** Instagram isn't loaded until you open it (and the reverse).
+- **Low memory mode** (on by default). Runs WebView2 in Chromium's
+  low-end-device mode: smaller caches and GPU budgets. About 80 MB less on TikTok.
+- **Close the hidden app after 10 minutes** (adjustable). Its whole process
+  goes away and it reloads when you switch back. Saves 70–120 MB.
+- **Sleep the hidden app.** Pauses its videos and suspends it, so it uses no
+  CPU in the background.
+- **Minimized = low memory**, while audio keeps playing.
+- **Cheap filters.** The sponsored-post filter only reads content added since
+  its last pass; ad blocking only inspects requests that match the blocklist.
+
+Measured on Windows 11 (private memory of all processes, CPU used over 15 s):
+
+| | First build | Now |
+| --- | --- | --- |
+| Instagram open | 371–417 MB, 6.2 s CPU | 345 MB, 1.5–2.8 s CPU |
+| TikTok Explore open | 700–780 MB, 8.6 s CPU | 674–851 MB*, 3.7–6.3 s CPU |
+| Both open, hidden one closed | — | 70–120 MB less than keeping it |
+| Size on disk | — | 858 KB exe (the Electron version's runtime is 326 MB) |
+
+\* TikTok varies by about ±100 MB between runs depending on which videos it serves.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> | TikTok / Instagram / Downloads |
+| <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
+| <kbd>Ctrl</kbd>+<kbd>L</kbd> | Search or go to a link |
+| <kbd>Ctrl</kbd>+<kbd>D</kbd> | Download the post on screen |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | Picture in picture |
+| <kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Back / forward |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> or <kbd>F5</kbd> | Reload |
+| <kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd> | Zoom |
+| <kbd>F11</kbd> | Full screen |
+
+## Build and run
+
+Needs [Rust](https://rustup.rs) with the MSVC toolchain. WebView2 comes with
+Windows 11 (on Windows 10, install the
+[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)).
+
+```powershell
+cargo build --release
+```
+
+```powershell
+.\target\release\reeldesk.exe
+```
+
+`reeldesk.exe --start=instagram` opens on Instagram instead of the start page
+set in Settings.
+
+## How it works
+
+ReelDesk is one window with three WebView2 views: the app's own UI (sidebar,
+top bar, settings and downloads pages, served from inside the exe) and one view
+per site, created the first time you open it. It uses
+[wry](https://github.com/tauri-apps/wry) and [tao](https://github.com/tauri-apps/tao)
+(the window and webview libraries behind Tauri) directly, plus
+[webview2-com](https://github.com/wravery/webview2-rs) for the WebView2 features
+wry doesn't expose: request blocking, suspending hidden views, and full-screen video.
+
+| Path | What it does |
+| --- | --- |
+| `src/main.rs` | Window, views, page switching, sleep/close of hidden apps, messages from the UI, screen time |
+| `src/win.rs` | WebView2 and Windows calls: request blocking, full screen, suspend/resume, dialogs |
+| `src/downloads.rs` | yt-dlp queue, cookies export for signed-in downloads, fetching yt-dlp with checksum check |
+| `src/platforms.rs` | Site URLs, sign-in hosts and the blocklist (with tests) |
+| `src/store.rs` | Settings, screen time and download history as JSON |
+| `ui/` | The app's UI, and `site.js`, the filter script injected into both sites |
+| `electron/` | The first version, built on Electron, kept for comparison |
+
+Your data stays on your computer: settings, screen time and download history in
+`%APPDATA%\ReelDesk`, sign-ins and site data in `%LOCALAPPDATA%\ReelDesk`.
+
+## Known limits
+
+- Windows only: the ad blocking and sleep features call WebView2 directly.
+- The sponsored and suggested filters match English labels plus a few common
+  translations. If TikTok or Instagram change their pages, the selectors in
+  `ui/site.js` may need updating.
+
+## Disclaimer
+
+ReelDesk is not affiliated with, endorsed by or connected to TikTok, ByteDance,
+Instagram or Meta. It displays their websites; their terms of service apply.
+Download only content you have the right to save.
+
+## License
+
+[MIT](LICENSE)

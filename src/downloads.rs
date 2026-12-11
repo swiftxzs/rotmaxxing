@@ -1,0 +1,362 @@
+//! Download queue running yt-dlp in the background, with the signed-in
+//! session's cookies handed over in a temporary cookies.txt.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MAX_PARALLEL: usize = 2;
+const RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/";
+const ASSET: &str = "yt-dlp.exe";
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Item {
+    pub id: String,
+    pub url: String,
+    pub platform: Option<String>,
+    pub title: String,
+    pub status: String, // queued | running | done | error
+    pub percent: f64,
+    pub speed: String,
+    pub eta: String,
+    pub files: Vec<String>,
+    pub error: String,
+    pub added: u64,
+    #[serde(skip)]
+    cookies: Option<String>,
+}
+
+struct Inner {
+    items: Vec<Item>,
+    procs: HashMap<String, Child>,
+    running: usize,
+}
+
+#[derive(Clone)]
+pub struct Downloads {
+    inner: Arc<Mutex<Inner>>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+    pub bin_dir: PathBuf,
+}
+
+pub struct Ytdlp {
+    pub path: String,
+    pub version: String,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn new_id() -> String {
+    let mut h = Sha256::new();
+    h.update(now_ms().to_le_bytes());
+    h.update(std::process::id().to_le_bytes());
+    h.update((&h as *const _ as usize).to_le_bytes());
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    h.update(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_le_bytes());
+    h.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Downloads {
+    pub fn new(saved: Vec<Item>, bin_dir: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let mut items = saved;
+        for it in items.iter_mut().filter(|i| i.status == "running" || i.status == "queued") {
+            it.status = "error".into();
+            it.error = "Interrupted when ReelDesk closed".into();
+        }
+        Self { inner: Arc::new(Mutex::new(Inner { items, procs: HashMap::new(), running: 0 })), notify, bin_dir }
+    }
+
+    pub fn items(&self) -> Vec<Item> {
+        self.inner.lock().unwrap().items.clone()
+    }
+
+    pub fn add(&self, url: String, platform: Option<String>, cookies: Option<String>, dir: PathBuf, ytdlp_custom: String) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.items.insert(0, Item {
+                id: new_id(),
+                url,
+                platform,
+                status: "queued".into(),
+                added: now_ms(),
+                cookies,
+                ..Default::default()
+            });
+            g.items.truncate(200);
+        }
+        (self.notify)();
+        self.pump(dir, ytdlp_custom);
+    }
+
+    pub fn retry(&self, id: &str, cookies: Option<String>, dir: PathBuf, ytdlp_custom: String) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            let Some(it) = g.items.iter_mut().find(|i| i.id == id && i.status == "error") else { return };
+            it.status = "queued".into();
+            it.percent = 0.0;
+            it.error.clear();
+            it.files.clear();
+            it.cookies = cookies;
+        }
+        (self.notify)();
+        self.pump(dir, ytdlp_custom);
+    }
+
+    pub fn platform_of(&self, id: &str) -> Option<String> {
+        self.inner.lock().unwrap().items.iter().find(|i| i.id == id).and_then(|i| i.platform.clone())
+    }
+
+    pub fn first_file(&self, id: &str) -> Option<String> {
+        self.inner.lock().unwrap().items.iter().find(|i| i.id == id).and_then(|i| i.files.first().cloned())
+    }
+
+    pub fn cancel(&self, id: &str) {
+        let mut g = self.inner.lock().unwrap();
+        if let Some(it) = g.items.iter_mut().find(|i| i.id == id && (i.status == "queued" || i.status == "running")) {
+            it.status = "error".into();
+            it.error = "Cancelled".into();
+        }
+        if let Some(child) = g.procs.get_mut(id) {
+            let _ = child.kill();
+        }
+        drop(g);
+        (self.notify)();
+    }
+
+    pub fn clear_finished(&self) {
+        self.inner.lock().unwrap().items.retain(|i| i.status == "queued" || i.status == "running");
+        (self.notify)();
+    }
+
+    fn pump(&self, dir: PathBuf, ytdlp_custom: String) {
+        loop {
+            let job = {
+                let mut g = self.inner.lock().unwrap();
+                if g.running >= MAX_PARALLEL {
+                    return;
+                }
+                let Some(it) = g.items.iter_mut().rev().find(|i| i.status == "queued") else { return };
+                it.status = "running".into();
+                let job = (it.id.clone(), it.url.clone(), it.cookies.take());
+                g.running += 1;
+                job
+            };
+            (self.notify)();
+            let me = self.clone();
+            let (dir, custom) = (dir.clone(), ytdlp_custom.clone());
+            std::thread::spawn(move || {
+                let result = me.run(&job.0, &job.1, job.2, &dir, &custom);
+                {
+                    let mut g = me.inner.lock().unwrap();
+                    g.running -= 1;
+                    g.procs.remove(&job.0);
+                    if let Some(it) = g.items.iter_mut().find(|i| i.id == job.0) {
+                        if it.status == "running" {
+                            match result {
+                                Ok(()) => {
+                                    it.status = "done".into();
+                                    it.percent = 100.0;
+                                }
+                                Err(e) => {
+                                    it.status = "error".into();
+                                    it.error = e;
+                                }
+                            }
+                        }
+                    }
+                }
+                (me.notify)();
+                me.pump(dir, custom);
+            });
+        }
+    }
+
+    fn update(&self, id: &str, f: impl FnOnce(&mut Item)) {
+        if let Some(it) = self.inner.lock().unwrap().items.iter_mut().find(|i| i.id == id) {
+            f(it);
+        }
+        (self.notify)();
+    }
+
+    fn run(&self, id: &str, url: &str, cookies: Option<String>, dir: &Path, custom: &str) -> Result<(), String> {
+        let bin = self.find_ytdlp(custom).ok_or("yt-dlp is not installed. Get it in Settings → Downloads.")?;
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let cookie_file = match cookies {
+            Some(text) => {
+                let p = std::env::temp_dir().join(format!("reeldesk-{}.txt", new_id()));
+                std::fs::write(&p, text).map_err(|e| e.to_string())?;
+                Some(p)
+            }
+            None => None,
+        };
+        let _cleanup = TempFile(cookie_file.clone());
+
+        let mut cmd = Command::new(&bin.path);
+        cmd.args([
+            "--newline", "--progress", "--no-colors",
+            "--progress-template", "download:RDPROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
+            "--print", "before_dl:RDTITLE|%(title)s",
+            "--print", "after_move:RDFILE|%(filepath)s",
+            "--encoding", "utf-8",
+            "-o", "%(uploader,channel,uploader_id|unknown)s - %(title).80B [%(id)s].%(ext)s",
+        ]);
+        cmd.arg("-P").arg(dir);
+        if let Some(c) = &cookie_file {
+            cmd.arg("--cookies").arg(c);
+        }
+        cmd.arg("--").arg(url);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let mut child = cmd.spawn().map_err(|e| format!("Couldn't start yt-dlp: {e}"))?;
+        let stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        self.inner.lock().unwrap().procs.insert(id.to_string(), child);
+
+        let err_thread = std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = stderr.read_to_string(&mut s);
+            s.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()
+        });
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("RDPROG|") {
+                let mut parts = rest.split('|');
+                let pct = parts.next().unwrap_or("").trim().trim_end_matches('%').parse().unwrap_or(0.0);
+                let speed = parts.next().unwrap_or("").trim().to_string();
+                let eta = parts.next().unwrap_or("").trim().to_string();
+                self.update(id, |it| {
+                    it.percent = pct;
+                    it.speed = speed;
+                    it.eta = eta;
+                });
+            } else if let Some(t) = line.strip_prefix("RDTITLE|") {
+                let t = t.to_string();
+                self.update(id, |it| it.title = t);
+            } else if let Some(f) = line.strip_prefix("RDFILE|") {
+                let f = f.to_string();
+                self.update(id, |it| it.files.push(f));
+            }
+        }
+        let err = err_thread.join().unwrap_or_default();
+        let status = {
+            let mut g = self.inner.lock().unwrap();
+            g.procs.remove(id).map(|mut c| c.wait())
+        };
+        match status {
+            Some(Ok(s)) if s.success() => Ok(()),
+            Some(Ok(s)) => Err(if err.is_empty() {
+                format!("yt-dlp exited with code {}", s.code().unwrap_or(-1))
+            } else {
+                err.trim_start_matches("ERROR:").trim().to_string()
+            }),
+            _ => Err("yt-dlp stopped unexpectedly".into()),
+        }
+    }
+
+    pub fn bundled_path(&self) -> PathBuf {
+        self.bin_dir.join(ASSET)
+    }
+
+    pub fn find_ytdlp(&self, custom: &str) -> Option<Ytdlp> {
+        let bundled = self.bundled_path().to_string_lossy().to_string();
+        for c in [custom, bundled.as_str(), "yt-dlp"] {
+            if c.is_empty() {
+                continue;
+            }
+            let out = Command::new(c).arg("--version").creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).output();
+            if let Ok(o) = out {
+                if o.status.success() {
+                    return Some(Ytdlp { path: c.to_string(), version: String::from_utf8_lossy(&o.stdout).trim().to_string() });
+                }
+            }
+        }
+        None
+    }
+
+    /// Fetches yt-dlp.exe from its GitHub release with Windows' own curl.exe and
+    /// keeps it only if its SHA-256 matches the published checksum.
+    pub fn fetch_ytdlp(&self) -> Result<Ytdlp, String> {
+        let curl = |args: &[&str]| {
+            Command::new("curl.exe")
+                .args(["-sSL", "--fail", "--retry", "2"])
+                .args(args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| format!("curl is not available: {e}"))
+        };
+        let sums = curl(&[&format!("{RELEASE}SHA2-256SUMS")])?;
+        if !sums.status.success() {
+            return Err(String::from_utf8_lossy(&sums.stderr).trim().to_string());
+        }
+        let sums = String::from_utf8_lossy(&sums.stdout);
+        let expected = sums
+            .lines()
+            .find(|l| l.split_whitespace().nth(1).map(|n| n.trim_start_matches('*')) == Some(ASSET))
+            .and_then(|l| l.split_whitespace().next())
+            .ok_or("No checksum published for yt-dlp.exe")?
+            .to_ascii_lowercase();
+
+        std::fs::create_dir_all(&self.bin_dir).map_err(|e| e.to_string())?;
+        let dest = self.bundled_path();
+        let part = dest.with_extension("part");
+        let part_s = part.to_string_lossy().to_string();
+        let res = curl(&["-o", &part_s, &format!("{RELEASE}{ASSET}")])?;
+        if !res.status.success() {
+            let _ = std::fs::remove_file(&part);
+            return Err(String::from_utf8_lossy(&res.stderr).trim().to_string());
+        }
+        let bytes = std::fs::read(&part).map_err(|e| e.to_string())?;
+        let actual: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        if actual != expected {
+            let _ = std::fs::remove_file(&part);
+            return Err("Checksum mismatch: the downloaded yt-dlp was discarded".into());
+        }
+        std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+        self.find_ytdlp("").ok_or_else(|| "yt-dlp was saved but doesn't run".into())
+    }
+}
+
+struct TempFile(Option<PathBuf>);
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Netscape cookies.txt for yt-dlp.
+pub fn cookies_txt(cookies: &[wry::cookie::Cookie<'static>]) -> Option<String> {
+    if cookies.is_empty() {
+        return None;
+    }
+    let mut out = String::from("# Netscape HTTP Cookie File\n");
+    for c in cookies {
+        let domain = c.domain().unwrap_or("");
+        if domain.is_empty() {
+            continue;
+        }
+        let sub = domain.starts_with('.');
+        let expires = c.expires_datetime().map(|d| d.unix_timestamp().max(0)).unwrap_or(0);
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            domain,
+            if sub { "TRUE" } else { "FALSE" },
+            c.path().unwrap_or("/"),
+            if c.secure().unwrap_or(false) { "TRUE" } else { "FALSE" },
+            expires,
+            c.name(),
+            c.value()
+        ));
+    }
+    Some(out)
+}
