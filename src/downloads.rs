@@ -183,7 +183,18 @@ impl Downloads {
             let (dir, custom) = (dir.clone(), ytdlp_custom.clone());
             std::thread::spawn(move || {
                 let result = if job.3.is_empty() {
-                    me.run(&job.0, &job.1, job.2, &dir, &custom)
+                    let had_cookies = job.2.is_some();
+                    match me.run(&job.0, &job.1, job.2, &dir, &custom) {
+                        // The sites sometimes refuse yt-dlp's requests when they carry
+                        // the app's cookies (Instagram 401, TikTok 403) while serving
+                        // the same public post without them.
+                        Err(e) if had_cookies && (e.contains("HTTP Error 401") || e.contains("HTTP Error 403")) => {
+                            me.update(&job.0, |it| it.percent = 0.0);
+                            me.run(&job.0, &job.1, None, &dir, &custom)
+                                .map_err(|e2| if e2.contains("HTTP Error 40") || e2.to_ascii_lowercase().contains("login") { format!("{e2} (the site refused this download, signed in or not)") } else { e2 })
+                        }
+                        r => r,
+                    }
                 } else {
                     me.run_pictures(&job.0, &job.1, &job.3, &job.4, &dir)
                 };

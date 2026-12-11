@@ -21,7 +21,9 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
 @keyframes rm-pulse{50%{opacity:.45}}
 .rm-dl-ig{position:absolute;top:10px;right:10px;z-index:30;width:34px;height:34px;background:rgba(0,0,0,.55);opacity:.85}
 .rm-dl-tt{width:48px;height:48px;margin:6px auto 10px;background:rgba(84,84,84,.5);flex:none}
-.rm-dl-tt svg{width:22px;height:22px}`;
+.rm-dl-tt svg{width:22px;height:22px}
+.rm-dl-row{width:32px;height:32px;margin-left:4px;background:rgba(84,84,84,.5);flex:none}
+.rm-dl-row svg{width:18px;height:18px}`;
 
   let filters = window.__RD_DEFAULT_FILTERS || {};
   try { filters = JSON.parse(localStorage.getItem(STORE_KEY)) || filters; } catch (e) { /* keep defaults */ }
@@ -286,7 +288,8 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     const collect = () => {
       const slides = frame.querySelectorAll('li');
       for (const slide of slides.length ? slides : [frame]) {
-        if (slide.querySelector('video')) { video = true; continue; } // its picture is just the video's cover
+        const v = slide.querySelector('video');
+        if (v && box(v).width > 150) { video = true; continue; } // its picture is just the video's cover
         for (const img of slide.querySelectorAll('img')) {
           if (box(img).width < 150 || img.closest('a[href*="/p/"], a[href*="/reel/"]')) continue;
           const u = largest(img);
@@ -323,7 +326,9 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
         ?.getAttribute('href') || '').replace(/^\/@/, '').split(/[/?]/)[0];
     const idEl = document.querySelector('[data-e2e="anchoring-player-column"] [id^="xgwrapper-"]') || document.querySelector('[data-more-menu-item-id]');
     const id = fromUrl ? fromUrl[3] : (idEl && (idEl.getAttribute('data-more-menu-item-id') || idEl.id.split('-').pop()));
-    const photoBox = [...document.querySelectorAll('[class*="DivPhotoPlayerContainer"]')].sort((a, b) => box(b).height - box(a).height)[0];
+    // Feed and video page: DivPhotoPlayerContainer; full-screen viewer: DivPhotoVideoContainer.
+    const photoBox = [...document.querySelectorAll('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]')]
+      .sort((a, b) => box(b).height - box(a).height)[0];
     return { author, id, photoBox: photoBox && box(photoBox).height > 100 ? photoBox : null };
   }
   async function ttDownload() {
@@ -343,6 +348,17 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     }
   }
   function ttScan() {
+    // Full-screen viewer (opened from a profile or search): like/comment/save
+    // sit in a row under the author, so the button goes at the end of that row.
+    // Found through Like: Save is wrapped differently and would give the wrong row.
+    for (const like of document.querySelectorAll('[data-e2e="browse-like-icon"]')) {
+      const slot = like.closest('button') || like.parentElement;
+      const row = slot && slot.parentElement;
+      if (!row || !box(like).width || row.querySelector('.rm-dl')) continue;
+      const last = [...row.children].filter((c) => c.querySelector('[data-e2e^="browse-"]')).pop() || slot;
+      last.after(makeButton('rm-dl-row', ttDownload));
+    }
+    // Feed and video page: a column of like/comment/save/share.
     for (const share of document.querySelectorAll('[data-e2e="share-icon"]')) {
       if (!box(share).width) continue;
       // Climb to the share button's own slot in the like/comment/share column.
