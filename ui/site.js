@@ -750,6 +750,37 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   }, true);
   document.addEventListener('playing', () => { if (document.pictureInPictureElement) bindPipButtons(); }, true);
 
+  // ---- Bottom bar colour ---------------------------------------------------------
+  // Tell the app the page's background colour, so the bottom bar matches it.
+  {
+    const clear = (c) => !c || c === 'transparent' || /rgba\([^)]*,\s*0\)$/.test(c);
+    const pageColour = () => {
+      for (const e of [document.body, document.documentElement]) {
+        const c = e && getComputedStyle(e).backgroundColor;
+        if (!clear(c)) return c;
+      }
+      for (let e = document.elementFromPoint(innerWidth / 2, innerHeight - 2); e; e = e.parentElement) {
+        const c = getComputedStyle(e).backgroundColor;
+        if (!clear(c)) return c;
+      }
+      return null;
+    };
+    let sent = '';
+    const sendColour = () => {
+      const c = pageColour();
+      if (c && c !== sent) { sent = c; post({ t: 'theme', bg: c }); }
+    };
+    // Again whenever the site switches theme (a class or style change on <html> or <body>) and now and then.
+    const watch = () => {
+      const mo = new MutationObserver(() => setTimeout(sendColour, 50));
+      for (const e of [document.documentElement, document.body]) if (e) mo.observe(e, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+      sendColour();
+    };
+    if (document.body) watch(); else addEventListener('DOMContentLoaded', watch, { once: true });
+    setInterval(sendColour, 3000);
+    addEventListener('pageshow', () => { sent = ''; sendColour(); });
+  }
+
   // ---- Instagram sound -----------------------------------------------------------
   // Instagram starts every reel and video muted. Turn its own sound switch on
   // when a video starts, unless the user muted it themselves (kept for the session).

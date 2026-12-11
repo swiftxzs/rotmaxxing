@@ -123,6 +123,19 @@ function renderState() {
   su.title = `Time today: ${fmtDur(total)}${lim ? ` of your ${lim} min limit` : ''}\nTikTok ${fmtDur(u.tiktok || 0)} · Instagram ${fmtDur(u.instagram || 0)}`;
   su.classList.toggle('over', lim > 0 && total >= lim * 60);
   document.title = site && state.title ? `${state.title} — RotMaxxing` : 'RotMaxxing';
+
+  // The bar takes the colour of the site on screen; dark text on a light site.
+  const dock = $('#dock');
+  const c = site && state.barColor;
+  dock.classList.toggle('themed', !!c);
+  if (c) {
+    dock.style.setProperty('--dock-bg', c);
+    const [r, g, b] = (c.match(/[\d.]+/g) || [0, 0, 0]).map(Number);
+    dock.classList.toggle('light', 0.2126 * r + 0.7152 * g + 0.0722 * b > 140);
+  } else {
+    dock.style.removeProperty('--dock-bg');
+    dock.classList.remove('light');
+  }
 }
 
 function fmtDur(sec) {

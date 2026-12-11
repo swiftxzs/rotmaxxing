@@ -96,6 +96,8 @@ struct SiteInfo {
     url: String,
     title: String,
     loading: bool,
+    /// The site's background colour, which the bottom bar takes on.
+    bar: String,
 }
 
 struct App {
@@ -417,6 +419,7 @@ impl App {
             "blockedCount": self.blocked.load(Ordering::Relaxed),
             "usage": self.usage_today(),
             "limitMinutes": self.settings.get("dailyLimitMinutes").as_u64().unwrap_or(0),
+            "barColor": self.info.get(self.page).map(|i| i.bar.clone()).filter(|b| !b.is_empty()),
         });
         let s = state.to_string();
         if s != self.last_state {
@@ -482,6 +485,15 @@ impl App {
             Ev::SiteIpc(id, body) => {
                 let Ok(msg) = serde_json::from_str::<Value>(&body) else { return };
                 match msg["t"].as_str() {
+                    Some("theme") => {
+                        let c = msg["bg"].as_str().unwrap_or_default();
+                        // Only a computed colour such as "rgb(12, 16, 20)" is passed on.
+                        let ok = c.len() < 40 && c.starts_with("rgb") && c.chars().all(|ch| ch.is_ascii_digit() || " ,.()/rgba".contains(ch));
+                        if ok {
+                            self.info.entry(id).or_default().bar = c.to_string();
+                            self.push_state();
+                        }
+                    }
                     Some("pipbusy") => win::pip_busy(),
                     Some("pipsettled") => win::pip_settled(),
                     Some("hidden") => {

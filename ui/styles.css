@@ -40,7 +40,20 @@ kbd {
 main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #dock {
   height: 40px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px;
-  background: var(--panel); border-top: 1px solid var(--line);
+  background: var(--panel); border-top: 1px solid var(--line); transition: background-color .2s, border-color .2s;
+}
+/* On a site the bar is that site's background colour, with fields and borders a shade off it. */
+#dock.themed {
+  background: var(--dock-bg);
+  --bg: color-mix(in srgb, var(--dock-bg), #fff 6%);
+  --panel-2: color-mix(in srgb, var(--dock-bg), #fff 11%);
+  --line: color-mix(in srgb, var(--dock-bg), #fff 13%);
+}
+#dock.themed.light {
+  --text: #121212; --muted: #5f6368;
+  --bg: color-mix(in srgb, var(--dock-bg), #000 5%);
+  --panel-2: color-mix(in srgb, var(--dock-bg), #000 9%);
+  --line: color-mix(in srgb, var(--dock-bg), #000 12%);
 }
 .side {
   position: relative; flex: none; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px;
