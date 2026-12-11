@@ -42,23 +42,6 @@ RotMaxxing renders its own chrome (bottom bar, Settings, Downloads, dialogs) nat
 
 An active PiP tab is never paused, suspended, or unloaded when you switch tabs.
 
-## RotMaxxing vs Helium Browser
-
-Measured on Windows 11 (fresh profiles, total working set across all child processes after 15 s settle) comparing TikTok and Instagram opened in **Helium 0.23.1.1** vs **RotMaxxing 0.3.1**:
-
-| | Helium 0.23.1.1 (2 tabs) | RotMaxxing 0.3.1 |
-| --- | --- | --- |
-| **App size on disk** | ~428 MB (ships Chromium) | ~3.0 MB (uses system WebView2 + native Rust UI) |
-| **RAM (total working set)** | ~1,705 MB (11 processes, both tabs loaded) | ~953 MB on TikTok (8 procs) / ~556 MB on Instagram (7 procs) |
-| **Background tab** | Stays loaded in memory | Lazy-loaded, auto-paused, slept, and unloaded after 10 min |
-| **Ad & sponsored blocking** | Built-in adblocker | WebView2 blocker + TikTok feed JSON ad stripping + sponsored skip/hide |
-| **Picture in picture** | Standard browser PiP (TikTok shows `LIVE`, no pause/seek/photo support) | 60 fps aspect-ratio morphing, pause/progress/seek, photo posts, floating Like & Save |
-| **Media downloads** | Needs external tools / extensions | Built-in per-post button & `Ctrl+D` (`yt-dlp` videos + full-res photos/carousels) |
-| **Distraction & screen time** | General-purpose browser | Hide LIVE/Shop/Reels/Explore/counts, grayscale, 7-day chart & daily limit |
-| **Instagram sound** | Videos start muted | Starts unmuted (remembers if you mute) |
-
-*Helium is a great general-purpose privacy browser; RotMaxxing is built specifically for watching TikTok and Instagram with lower idle memory and site-specific controls.*
-
 ## Install
 
 1. Run [RotMaxxing-x64.msi](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-x64.msi) (installs per-user with Start menu and desktop shortcuts; uninstall from Windows *Installed apps*).
