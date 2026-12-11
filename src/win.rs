@@ -198,77 +198,104 @@ pub fn brand_browser_windows(browser_pid: u32) {
 }
 
 /// The picture-in-picture window being watched: the size the user wants (its
-/// area, as it opened or as the user last resized it), the screen corner it is
-/// pinned to, and whether the user is moving or resizing it now.
+/// area, as it opened or as the user last resized it) and the screen corner it
+/// is pinned to.
 struct PipSize {
     hwnd: isize,
     area: f64,
     right: bool,
     bottom: bool,
     corner: (i32, i32),
-    /// The window's shape (width / height) when last placed or pinned.
-    aspect: f64,
     sizing: bool,
     /// When the window was first seen (event time, ms): while it opens the
     /// browser sizes it in several steps, and the last of them is what's kept.
     since: u32,
 }
 static PIP: std::sync::Mutex<PipSize> =
-    std::sync::Mutex::new(PipSize { hwnd: 0, area: 0.0, right: false, bottom: false, corner: (0, 0), aspect: 0.0, sizing: false, since: 0 });
-/// When the page last sent a frame's shape (ms since the app started): while
-/// the shape animates, the window is placed from those frames.
-static PIP_SHAPE_AT: AtomicU64 = AtomicU64::new(0);
-fn app_ms() -> u64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+    std::sync::Mutex::new(PipSize { hwnd: 0, area: 0.0, right: false, bottom: false, corner: (0, 0), sizing: false, since: 0 });
+/// The page is changing the picture's shape: the browser is resizing the window
+/// to follow it, and nothing else may touch the window meanwhile.
+static PIP_BUSY: AtomicBool = AtomicBool::new(false);
+/// Bumped whenever a fit-back is to stop (a new shape change, the user).
+static PIP_FIT: AtomicU64 = AtomicU64::new(0);
+
+fn mouse_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 }
 }
 
-/// Where the window goes for a video of this shape: the user's area (never
-/// narrower than the browser allows), pinned to its corner.
-fn pip_target(p: &PipSize, hwnd: HWND, aspect: f64) -> (i32, i32, i32, i32) {
-    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as f64;
-    let min_w = (240.0 * dpi / 96.0).ceil();
-    let tw = (p.area * aspect).sqrt().max(min_w);
-    let th = tw / aspect;
-    let (tw, th) = (tw.round() as i32, th.round() as i32);
-    let x = if p.right { p.corner.0 - tw } else { p.corner.0 };
-    let y = if p.bottom { p.corner.1 - th } else { p.corner.1 };
-    (x, y, tw, th)
+/// The page started changing the picture's shape.
+pub fn pip_busy() {
+    PIP_BUSY.store(true, Ordering::SeqCst);
+    PIP_FIT.fetch_add(1, Ordering::SeqCst);
 }
 
-fn pip_place(hwnd: HWND, (x, y, w, h): (i32, i32, i32, i32)) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
-    };
-    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
-    let _ = unsafe { SetWindowPos(hwnd, None, x, y, w, h, flags) };
+/// The page finished changing the picture's shape. The browser kept the
+/// window's height while it followed (so it may have grown or shrunk); once
+/// everything has stood still for a moment the window is scaled back to the
+/// user's size, same shape, pinned to its corner, on a short spring. Only one
+/// party resizes the window at a time, so the browser never loses track of it.
+pub fn pip_settled() {
+    PIP_BUSY.store(false, Ordering::SeqCst);
+    let run = PIP_FIT.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER};
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let stop = || PIP_FIT.load(Ordering::SeqCst) != run || PIP_BUSY.load(Ordering::SeqCst) || mouse_down();
+        if stop() {
+            return;
+        }
+        let Ok(p) = PIP.lock() else { return };
+        if p.hwnd == 0 || p.sizing || p.area <= 0.0 {
+            return;
+        }
+        let hwnd = HWND(p.hwnd as _);
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {
+            return;
+        }
+        let (w, h) = ((r.right - r.left) as f64, (r.bottom - r.top) as f64);
+        if w < 100.0 || h < 100.0 {
+            return;
+        }
+        // Same shape, the user's area (never narrower than the browser allows).
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as f64;
+        let min_w = (240.0 * dpi / 96.0).ceil();
+        let k = ((p.area / (w * h)).sqrt()).max(min_w / w);
+        let (right, bottom, corner) = (p.right, p.bottom, p.corner);
+        drop(p);
+        let from = (r.left as f64, r.top as f64, w, h);
+        let (tw, th) = (w * k, h * k);
+        let to = (if right { corner.0 as f64 - tw } else { corner.0 as f64 }, if bottom { corner.1 as f64 - th } else { corner.1 as f64 }, tw, th);
+        if (k - 1.0).abs() < 0.04 && (to.0 - from.0).abs() < 4.0 && (to.1 - from.1).abs() < 4.0 {
+            return;
+        }
+        let omega = 2.0 * std::f64::consts::PI / 0.3;
+        let start = std::time::Instant::now();
+        loop {
+            if stop() {
+                return;
+            }
+            let t = start.elapsed().as_secs_f64();
+            let e = if t >= 0.4 { 1.0 } else { 1.0 - (1.0 + omega * t) * (-omega * t).exp() };
+            let lerp = |a: f64, b: f64| a + (b - a) * e;
+            let (x, y, cw, ch) = (lerp(from.0, to.0), lerp(from.1, to.1), lerp(from.2, to.2), lerp(from.3, to.3));
+            // Synchronous: each step is done before the next, like a user's resize.
+            let _ = unsafe {
+                SetWindowPos(hwnd, None, x.round() as i32, y.round() as i32, cw.round() as i32, ch.round() as i32,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+            };
+            if e >= 1.0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+    });
 }
 
-/// The picture-in-picture mirror is about to show a frame of this size while it
-/// changes shape. The window takes that shape first, at the user's size, so when
-/// the browser gets the frame the window already fits it and stays put: the
-/// window and the picture move together, without jumps or wobble.
-pub fn pip_shape(w: f64, h: f64) {
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    let Ok(mut p) = PIP.lock() else { return };
-    if p.hwnd == 0 || p.sizing {
-        return;
-    }
-    let hwnd = HWND(p.hwnd as _);
-    let target = pip_target(&p, hwnd, w / h);
-    p.aspect = target.2 as f64 / target.3 as f64;
-    drop(p);
-    PIP_SHAPE_AT.store(app_ms(), Ordering::SeqCst);
-    pip_place(hwnd, target);
-}
-
-/// When the video's shape changes, the browser keeps the window's height and
-/// stretches its width (with a minimum width), so going portrait → landscape →
-/// portrait makes the window bigger each time and moves it. Instead the window
-/// keeps the area the user gave it, takes the new shape, and stays pinned to
-/// its corner of the screen.
+/// Keeps track of the size and place the user gives the picture-in-picture
+/// window. It never resizes the window itself (see `pip_settled`).
 unsafe extern "system" fn on_pip_moved(
     _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
     event: u32,
@@ -305,7 +332,6 @@ unsafe extern "system" fn on_pip_moved(
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let work = if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() { mi.rcWork } else { r };
             p.area = (w * h) as f64;
-            p.aspect = w as f64 / h as f64;
             p.right = (r.left + r.right) / 2 > (work.left + work.right) / 2;
             p.bottom = (r.top + r.bottom) / 2 > (work.top + work.bottom) / 2;
             p.corner = (if p.right { r.right } else { r.left }, if p.bottom { r.bottom } else { r.top });
@@ -320,6 +346,7 @@ unsafe extern "system" fn on_pip_moved(
         }
         if event == EVENT_SYSTEM_MOVESIZESTART {
             p.sizing = true;
+            PIP_FIT.fetch_add(1, Ordering::SeqCst);
             return;
         }
         if event == EVENT_SYSTEM_MOVESIZEEND {
@@ -327,38 +354,15 @@ unsafe extern "system" fn on_pip_moved(
             pin(&mut p);
             return;
         }
-        // The user is dragging or resizing it (a mouse button is down; the
-        // browser doesn't always report its own resizing as a move/size loop):
-        // whatever they make it is the new size and place.
-        let mouse_down = {
-            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-            GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0
-        };
-        if mouse_down || p.sizing || time.wrapping_sub(p.since) < 250 {
+        // The user dragging or resizing it (a mouse button is down; the browser
+        // doesn't always report its own resizing as a move/size loop), or the
+        // window just opening: that's the size and place to keep.
+        if mouse_down() || p.sizing || time.wrapping_sub(p.since) < 250 {
+            PIP_FIT.fetch_add(1, Ordering::SeqCst);
             if !p.sizing {
                 pin(&mut p);
             }
-            return;
         }
-        // While the shape animates, the page's frames place the window.
-        if app_ms().saturating_sub(PIP_SHAPE_AT.load(Ordering::SeqCst)) < 150 {
-            return;
-        }
-        // Only a new video shape is the browser's doing; anything else (the user
-        // moving it, the system) is left alone and becomes the size to keep.
-        let aspect = w as f64 / h as f64;
-        if p.aspect > 0.0 && (aspect / p.aspect - 1.0).abs() < 0.01 {
-            pin(&mut p);
-            return;
-        }
-        p.aspect = aspect;
-        let target = pip_target(&p, hwnd, aspect);
-        drop(p);
-        let (x, y, tw, th) = target;
-        if (tw - w).abs() <= 2 && (th - h).abs() <= 2 && (x - r.left).abs() <= 2 && (y - r.top).abs() <= 2 {
-            return;
-        }
-        pip_place(hwnd, target);
     }
 }
 

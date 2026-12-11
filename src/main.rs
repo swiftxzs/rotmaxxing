@@ -475,9 +475,8 @@ impl App {
             Ev::SiteIpc(id, body) => {
                 let Ok(msg) = serde_json::from_str::<Value>(&body) else { return };
                 match msg["t"].as_str() {
-                    Some("pipshape") => {
-                        win::pip_shape(msg["w"].as_f64().unwrap_or(0.0), msg["h"].as_f64().unwrap_or(0.0));
-                    }
+                    Some("pipbusy") => win::pip_busy(),
+                    Some("pipsettled") => win::pip_settled(),
                     Some("hidden") => {
                         self.blocked.fetch_add(msg["n"].as_u64().unwrap_or(0).min(100), Ordering::Relaxed);
                     }

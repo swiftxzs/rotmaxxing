@@ -544,14 +544,14 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     const snapshot = () => { prev.width = W; prev.height = H; prev.getContext('2d').drawImage(canvas, 0, 0); hasPrev = true; };
 
     let target = [W, H], morph = null, src = null, fadeFrom = hasPrev ? performance.now() : -1e9, settled = false;
-    let raf = 0, timer = 0, stopped = false, shownShape = [W, H], sentShape = [W, H];
+    let raf = 0, timer = 0, stopped = false;
     // Fills the frame, cropping what doesn't fit: while the shape changes the
     // picture reshapes with the window instead of showing bars. Once settled the
     // frame has the picture's own shape, so nothing is cropped.
     const cover = (w, h) => { const k = Math.max(W / w, H / h); return [(W - w * k) / 2, (H - h * k) / 2, w * k, h * k]; };
 
     const v = document.createElement('video');
-    v.muted = true; v.playsInline = true; v.__rdMirror = true;
+    v.muted = true; v.playsInline = true; v.__rdMirror = true; v.dataset.rdMirror = '';
     v.style.cssText = 'position:fixed;left:-10px;top:-10px;width:2px;height:2px;opacity:0;pointer-events:none';
     document.documentElement.appendChild(v);
     mirrorVideo = v;
@@ -561,7 +561,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     const frame = () => {
       if (stopped) return;
       v.__rdLastFrame = performance.now();
-      try { drawFrame(); } catch (e) { morph = null; schedule(100); }
+      try { drawFrame(); } catch (e) { if (morph) { morph = null; post({ t: 'pipsettled' }); } schedule(100); }
     };
     const drawFrame = () => {
       const now = performance.now();
@@ -578,6 +578,8 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
         if (tw !== target[0] || th !== target[1]) {
           if (!morph && performance.now() - fadeFrom > 50) { snapshot(); fadeFrom = now; }
           target = [tw, th]; morph = { w: W, h: H, t: now }; settled = false;
+          // The browser resizes the window to follow; the app waits, then fits it back to the user's size.
+          post({ t: 'pipbusy' });
         }
       }
       if (morph) {
@@ -585,16 +587,8 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
         const nw = Math.round((morph.w + (target[0] - morph.w) * e) / 2) * 2;
         const nh = Math.round((morph.h + (target[1] - morph.h) * e) / 2) * 2;
         if (nw !== W || nh !== H) { W = canvas.width = nw; H = canvas.height = nh; ctx.imageSmoothingQuality = 'high'; }
-        if (e >= 1) morph = null;
+        if (e >= 1) { morph = null; post({ t: 'pipsettled' }); }
       }
-      // The app gives the window the shape of the frame the browser is showing
-      // (the one before this), at the user's size, so the window and the picture
-      // change together instead of the browser stretching the window.
-      if (sentShape[0] !== shownShape[0] || sentShape[1] !== shownShape[1]) {
-        post({ t: 'pipshape', w: shownShape[0], h: shownShape[1] });
-        sentShape = shownShape;
-      }
-      shownShape = [W, H];
       const fade = spring(now - fadeFrom);
       const moving = !!morph || fade < 1;
       const live = src && src.tagName === 'VIDEO';
@@ -699,6 +693,30 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     };
   }
   document.addEventListener('enterpictureinpicture', bindPipButtons, true);
+
+  // ---- While picture in picture is open, the window doesn't show the video too ----
+  // The post's video keeps playing (picture in picture copies its frames, and
+  // its sound plays), but it isn't drawn in the window: a label takes its place.
+  // Clipped rather than made transparent, so the page still counts it as shown.
+  const pipStyle = document.createElement('style');
+  pipStyle.textContent = `
+    html[data-rd-pip] video:not([data-rd-mirror]),
+    html[data-rd-pip] [class*="DivPhotoPlayerContainer"] img,
+    html[data-rd-pip] [class*="DivPhotoVideoContainer"] img { clip-path: inset(0 0 100% 0) !important; }
+    #rd-pip-label { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2147483646;
+      display: none; align-items: center; gap: 10px; padding: 12px 18px; border-radius: 999px; pointer-events: none;
+      background: rgba(20, 20, 24, .82); color: #fff; font: 600 14px/1 system-ui, 'Segoe UI', sans-serif; }
+    html[data-rd-pip] #rd-pip-label { display: flex; }`;
+  const pipLabel = document.createElement('div');
+  pipLabel.id = 'rd-pip-label';
+  pipLabel.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="11" y="11" width="9" height="7" rx="1" fill="currentColor"/></svg>Playing in picture in picture';
+  const syncPipView = () => setTimeout(() => {
+    const on = !!document.pictureInPictureElement;
+    document.documentElement.toggleAttribute('data-rd-pip', on);
+    if (on && !pipLabel.isConnected) document.documentElement.append(pipStyle, pipLabel);
+  }, 0);
+  document.addEventListener('enterpictureinpicture', syncPipView, true);
+  document.addEventListener('leavepictureinpicture', syncPipView, true);
 
   // ---- Auto next: go on to the next post when a video ends -------------------
   // Both sites loop their videos, so "ended" rarely fires: a jump from the last

@@ -45,8 +45,8 @@
 - **One window, two apps.** TikTok and Instagram sit one click apart in a slim bar along the
   bottom, so the feeds get almost the whole window. Each keeps its own sign-in on your computer.
 - **Picture in picture.** Press the PiP button (or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>) and
-  the video keeps playing in a small floating window. Its next and previous buttons move to the
-  next post without leaving it.
+  the video keeps playing in a small floating window, and the app shows a label where the video
+  was. Its next and previous buttons move to the next post without leaving it.
 - **Smooth changes between posts.** On TikTok, every change of post in picture in picture is
   animated: the window reshapes to the next post (portrait, square, landscape) on a spring curve
   and the pictures cross-fade. The window keeps the size you gave it and stays in its corner.
