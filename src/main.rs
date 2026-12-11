@@ -238,6 +238,10 @@ impl App {
             }
         };
         let core = wv.webview();
+        let mut browser_pid = 0u32;
+        if unsafe { core.BrowserProcessId(&mut browser_pid) }.is_ok() {
+            win::brand_browser_windows(browser_pid);
+        }
         let _ = win::install_blocker(&core, wv.environment(), self.block_on.clone(), self.blocked.clone());
         let pf = px.clone();
         let _ = win::on_fullscreen_element(&core, move |on| {

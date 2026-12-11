@@ -28,6 +28,61 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   let filters = window.__RD_DEFAULT_FILTERS || {};
   try { filters = JSON.parse(localStorage.getItem(STORE_KEY)) || filters; } catch (e) { /* keep defaults */ }
 
+  // ---- Sponsored TikTok videos never reach the player -----------------------
+  // The feed arrives in batches from item_list endpoints. Ads are taken out of
+  // each batch before TikTok's own code reads it, so they never load or play.
+  // (The skip further down still catches anything marked only on screen.)
+  const isTikTokAd = (it) => !!it && typeof it === 'object' && !!(
+    it.isAd || it.is_ad || it.isAdVirtual || it.adAuthorization || it.ad_info || it.adInfo ||
+    it.brandOrganicType || it.commerceInfo?.adSource || it.adLabelVersion);
+  const FEED_API = /\/api\/(recommend|preload|following|repost|related|explore)\/item_list|\/api\/(foryou|feed)\b/;
+  window.__rdAds = { dropped: 0, seen: 0, sample: [] };
+  function cleanFeed(text) {
+    if (!filters.hideSponsored || typeof text !== 'string' || text.indexOf('itemList') < 0) return text;
+    try {
+      const data = JSON.parse(text);
+      const list = data.itemList || data.item_list;
+      if (!Array.isArray(list)) return text;
+      const kept = list.filter((it) => !isTikTokAd(it));
+      window.__rdAds.seen += list.length;
+      const n = list.length - kept.length;
+      if (!n) return text;
+      window.__rdAds.dropped += n;
+      list.filter(isTikTokAd).slice(0, 3).forEach((it) => window.__rdAds.sample.push(Object.keys(it).filter((k) => /ad|brand|commerce/i.test(k))));
+      if (data.itemList) data.itemList = kept; else data.item_list = kept;
+      post({ t: 'hidden', n });
+      return JSON.stringify(data);
+    } catch (e) { return text; }
+  }
+  if (site === 'tiktok') {
+    const origFetch = window.fetch;
+    window.fetch = async function (input, init) {
+      const res = await origFetch.apply(this, arguments);
+      const url = typeof input === 'string' ? input : input && input.url || '';
+      if (!FEED_API.test(url) || !res.ok) return res;
+      try {
+        const text = cleanFeed(await res.clone().text());
+        return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers });
+      } catch (e) { return res; }
+    };
+    const XHR = XMLHttpRequest.prototype;
+    const open = XHR.open;
+    XHR.open = function (method, url) { this.__rdFeed = FEED_API.test(String(url)); return open.apply(this, arguments); };
+    for (const prop of ['responseText', 'response']) {
+      const d = Object.getOwnPropertyDescriptor(XHR, prop);
+      Object.defineProperty(XHR, prop, { configurable: true, get() {
+        const v = d.get.call(this);
+        if (!this.__rdFeed || this.readyState !== 4) return v;
+        if (this.__rdClean === undefined) {
+          const raw = typeof v === 'string' ? v : this.responseType === 'json' && v ? JSON.stringify(v) : null;
+          this.__rdClean = raw == null ? null : cleanFeed(raw);
+        }
+        if (this.__rdClean == null) return v;
+        return prop === 'response' && this.responseType === 'json' ? JSON.parse(this.__rdClean) : this.__rdClean;
+      } });
+    }
+  }
+
   // ---- CSS-only filters -----------------------------------------------------
   function buildCss() {
     const r = [];
@@ -375,6 +430,59 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     if (document.hidden || !document.body) return;
     if (site === 'instagram') igScan(); else ttScan();
   }, 1000);
+
+  // ---- Skip to the next or previous post ----------------------------------------
+  // Shown as next/previous buttons in the picture-in-picture window.
+  function skip(dir) {
+    if (site === 'tiktok') {
+      const btn = document.querySelector(`[data-e2e="feed-navigation-${dir < 0 ? 'prev' : 'next'}"]:not([disabled])`);
+      if (btn) btn.click();
+      else {
+        // Full-screen viewer and video pages follow the arrow keys.
+        const key = dir < 0 ? 'ArrowUp' : 'ArrowDown';
+        for (const type of ['keydown', 'keyup']) {
+          document.body.dispatchEvent(new KeyboardEvent(type, { key, code: key, keyCode: dir < 0 ? 38 : 40, bubbles: true }));
+        }
+      }
+    } else {
+      // Feed posts, or reels (each its own video) when there are no posts.
+      let items = [...document.querySelectorAll('article')].filter((a) => box(a).height > 200);
+      const reels = !items.length;
+      if (reels) items = [...document.querySelectorAll('video')].filter((v) => box(v).height > 300).map(frameOf);
+      items.sort((a, b) => box(a).top - box(b).top);
+      const pick = dir > 0 ? items.find((el) => box(el).top > 60) : items.filter((el) => box(el).top < -60).pop();
+      if (pick) pick.scrollIntoView({ block: reels ? 'center' : 'start', behavior: 'smooth' });
+    }
+    if (document.pictureInPictureElement) followInPip();
+  }
+  // Instagram gives each reel its own video, so picture in picture moves to the
+  // one now on screen. (TikTok's feed reuses one player, which stays in it.)
+  function followInPip() {
+    setTimeout(() => {
+      const current = document.pictureInPictureElement;
+      if (!current) return;
+      const vis = (v) => { const r = box(v);
+        return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); };
+      const v = [...document.querySelectorAll('video')].filter((x) => x.readyState > 0).sort((a, b) => vis(b) - vis(a))[0];
+      if (!v || v === current || vis(v) < vis(current)) return;
+      v.disablePictureInPicture = false;
+      v.removeAttribute('disablepictureinpicture');
+      v.play().catch(() => {});
+      v.requestPictureInPicture().catch(() => {});
+    }, 900);
+  }
+  window.__rdSkip = skip;
+  // The sites set their own media handlers as videos change, so ours are put
+  // back whenever a video starts while picture in picture is open.
+  function bindPipButtons() {
+    if (!navigator.mediaSession) return;
+    try {
+      navigator.mediaSession.setActionHandler('nexttrack', () => skip(1));
+      navigator.mediaSession.setActionHandler('previoustrack', () => skip(-1));
+    } catch (e) { /* not supported */ }
+  }
+  document.addEventListener('enterpictureinpicture', bindPipButtons, true);
+  document.addEventListener('playing', () => { if (document.pictureInPictureElement) bindPipButtons(); }, true);
 
   // ---- In-page navigation (both sites are single-page apps) -------------------
   let lastUrl = '';

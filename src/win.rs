@@ -157,3 +157,64 @@ pub fn today() -> String {
     let t = unsafe { GetLocalTime() };
     format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
+
+// ---- App icon on the browser's own windows ------------------------------------
+// Picture in picture opens a window owned by WebView2's browser process, which
+// carries the Edge WebView2 icon. Each window that process shows with a title
+// gets RotMaxxing's icon (from the exe's resources) instead.
+static ICON_BIG: AtomicU64 = AtomicU64::new(0);
+static ICON_SMALL: AtomicU64 = AtomicU64::new(0);
+
+pub fn brand_browser_windows(browser_pid: u32) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HINSTANCE;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Accessibility::SetWinEventHook;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, EVENT_OBJECT_SHOW, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON,
+        WINEVENT_OUTOFCONTEXT,
+    };
+    static HOOKED: AtomicBool = AtomicBool::new(false);
+    if browser_pid == 0 || HOOKED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        let load = |metric| {
+            let cx = GetSystemMetrics(metric);
+            LoadImageW(Some(HINSTANCE(module.0)), PCWSTR(1 as _), IMAGE_ICON, cx, cx, LR_DEFAULTCOLOR)
+                .map(|h| h.0 as u64)
+                .unwrap_or(0)
+        };
+        ICON_BIG.store(load(SM_CXICON), Ordering::Relaxed);
+        ICON_SMALL.store(load(SM_CXSMICON), Ordering::Relaxed);
+        // Out of context: the callback runs on this (the UI) thread's message loop.
+        let _ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_browser_window_shown), browser_pid, 0, WINEVENT_OUTOFCONTEXT);
+    }
+}
+
+unsafe extern "system" fn on_browser_window_shown(
+    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetWindowTextLengthW, SendMessageW, GA_ROOT, ICON_BIG as BIG, ICON_SMALL as SMALL, OBJID_WINDOW, WM_SETICON,
+    };
+    unsafe {
+        if id_object != OBJID_WINDOW.0 || hwnd.is_invalid() || GetAncestor(hwnd, GA_ROOT) != hwnd || GetWindowTextLengthW(hwnd) == 0 {
+            return;
+        }
+        for (kind, icon) in [(BIG, &ICON_BIG), (SMALL, &ICON_SMALL)] {
+            let h = icon.load(Ordering::Relaxed);
+            if h != 0 {
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(h as isize)));
+            }
+        }
+    }
+}

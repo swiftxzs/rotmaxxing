@@ -119,7 +119,8 @@ function renderState() {
   const total = (u.tiktok || 0) + (u.instagram || 0);
   const lim = state.limitMinutes || 0;
   const su = $('#status-usage');
-  su.textContent = `Today: ${fmtDur(total)}${lim ? ` of ${lim} min` : ''}  ·  TikTok ${fmtDur(u.tiktok || 0)}  ·  Instagram ${fmtDur(u.instagram || 0)}`;
+  su.textContent = `${fmtDur(total)}${lim ? ` / ${lim}m` : ''} today`;
+  su.title = `Time today: ${fmtDur(total)}${lim ? ` of your ${lim} min limit` : ''}\nTikTok ${fmtDur(u.tiktok || 0)} · Instagram ${fmtDur(u.instagram || 0)}`;
   su.classList.toggle('over', lim > 0 && total >= lim * 60);
   document.title = site && state.title ? `${state.title} — RotMaxxing` : 'RotMaxxing';
 }

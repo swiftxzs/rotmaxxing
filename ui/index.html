@@ -7,34 +7,7 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <nav id="sidebar">
-    <div class="brand" title="RotMaxxing"><span class="mark"></span></div>
-    <button class="side" data-page="tiktok" title="TikTok (Ctrl+1)"><span class="ico" data-icon="note"></span><span>TikTok</span></button>
-    <button class="side" data-page="instagram" title="Instagram (Ctrl+2)"><span class="ico" data-icon="camera"></span><span>Instagram</span></button>
-    <div class="spacer"></div>
-    <button class="side" data-page="downloads" title="Downloads (Ctrl+3)"><span class="ico" data-icon="download"></span><span>Downloads</span><b class="badge" id="dl-badge" hidden></b></button>
-    <button class="side" data-page="settings" title="Settings (Ctrl+,)"><span class="ico" data-icon="gear"></span><span>Settings</span></button>
-  </nav>
-
   <main>
-    <header id="topbar">
-      <button class="icon-btn" id="btn-back" title="Back (Alt+←)" data-icon="back"></button>
-      <button class="icon-btn" id="btn-forward" title="Forward (Alt+→)" data-icon="forward"></button>
-      <button class="icon-btn" id="btn-reload" title="Reload (Ctrl+R)" data-icon="reload"></button>
-      <div class="seg" id="feed-switch">
-        <button data-feed="home">For you</button>
-        <button data-feed="following">Following</button>
-      </div>
-      <form id="address-form" autocomplete="off">
-        <span class="ico small" data-icon="search"></span>
-        <input id="address" type="text" spellcheck="false" placeholder="Search, @username, or paste a link">
-      </form>
-      <button class="icon-btn" id="btn-download" title="Download this post (Ctrl+D)" data-icon="download"></button>
-      <button class="icon-btn" id="btn-pip" title="Picture in picture (Ctrl+Shift+P)" data-icon="pip"></button>
-      <button class="icon-btn" id="btn-external" title="Open in browser" data-icon="external"></button>
-      <span class="shield" id="shield" title="Ads, trackers and sponsored posts blocked this session"><span class="ico small" data-icon="shield"></span><span id="blocked">0</span></span>
-    </header>
-
     <section id="content">
       <div id="site-placeholder" class="placeholder"></div>
 
@@ -130,10 +103,31 @@
       </div>
     </section>
 
-    <footer id="statusbar">
-      <span id="status-dl"></span>
-      <span class="grow"></span>
-      <span id="status-usage" title="Time spent today"></span>
+    <!-- One slim bar along the bottom, so the sites get the rest of the window. -->
+    <footer id="dock">
+      <button class="side" data-page="tiktok" title="TikTok (Ctrl+1)"><span class="ico" data-icon="note"></span><span class="lbl">TikTok</span></button>
+      <button class="side" data-page="instagram" title="Instagram (Ctrl+2)"><span class="ico" data-icon="camera"></span><span class="lbl">Instagram</span></button>
+      <span class="sep"></span>
+      <button class="icon-btn" id="btn-back" title="Back (Alt+←)" data-icon="back"></button>
+      <button class="icon-btn" id="btn-forward" title="Forward (Alt+→)" data-icon="forward"></button>
+      <button class="icon-btn" id="btn-reload" title="Reload (Ctrl+R)" data-icon="reload"></button>
+      <div class="seg" id="feed-switch">
+        <button data-feed="home">For you</button>
+        <button data-feed="following">Following</button>
+      </div>
+      <form id="address-form" autocomplete="off">
+        <span class="ico small" data-icon="search"></span>
+        <input id="address" type="text" spellcheck="false" placeholder="Search, @username, or paste a link">
+      </form>
+      <button class="icon-btn" id="btn-download" title="Download this post (Ctrl+D)" data-icon="download"></button>
+      <button class="icon-btn" id="btn-pip" title="Picture in picture (Ctrl+Shift+P)" data-icon="pip"></button>
+      <button class="icon-btn" id="btn-external" title="Open in browser" data-icon="external"></button>
+      <span class="shield" id="shield" title="Ads, trackers and sponsored posts blocked this session"><span class="ico small" data-icon="shield"></span><span id="blocked">0</span></span>
+      <span class="dock-text" id="status-dl"></span>
+      <span class="dock-text" id="status-usage"></span>
+      <span class="sep"></span>
+      <button class="side" data-page="downloads" title="Downloads (Ctrl+3)"><span class="ico" data-icon="download"></span><b class="badge" id="dl-badge" hidden></b></button>
+      <button class="side" data-page="settings" title="Settings (Ctrl+,)"><span class="ico" data-icon="gear"></span></button>
     </footer>
   </main>
 

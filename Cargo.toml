@@ -1,6 +1,6 @@
 [package]
 name = "rotmaxxing"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 
 [dependencies]
@@ -9,7 +9,7 @@ serde_json = "1.0.157"
 sha2 = "0.11.3"
 tao = "0.38.0"
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_UI_Shell_Common", "Win32_System_SystemInformation"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_UI_Shell_Common", "Win32_System_SystemInformation", "Win32_UI_Accessibility", "Win32_System_LibraryLoader"] }
 windows-core = "0.62"
 wry = "0.58.2"
 

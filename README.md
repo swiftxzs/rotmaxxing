@@ -37,8 +37,9 @@ which does the same for YouTube.
 
 **No ads**
 - Ad, pixel and analytics requests are cancelled before they load
-- Sponsored posts are hidden from both feeds
-- A shield in the top bar counts what was blocked
+- Sponsored posts are hidden from both feeds. TikTok ads are taken out of the feed before
+  they load, so they never play
+- A shield in the bottom bar counts what was blocked
 
 **Less noise** (each one can be turned on or off)
 - Hide suggested posts, the Reels tab and Explore on Instagram
@@ -48,7 +49,7 @@ which does the same for YouTube.
 - A *For you / Following* switch to jump straight to the chronological feed
 
 **Screen time**
-- Time spent today on each app in the status bar, and a 7-day chart
+- Time spent today on each app in the bottom bar, and a 7-day chart
 - An optional daily limit that pauses the app when you reach it
 
 **Downloads**
@@ -64,8 +65,10 @@ which does the same for YouTube.
   if its SHA-256 matches the published checksum
 
 **Everything else**
-- Both apps side by side in a sidebar, each with its own sign-in kept on your computer
-- Picture in picture for any video, full screen, zoom, back and forward
+- Both apps one click apart in a slim bottom bar, so the sites get almost the whole window,
+  each with its own sign-in kept on your computer
+- Picture in picture for any video, with next and previous buttons to skip to the next post
+  without leaving it. Full screen, zoom, back and forward
 - A search bar that takes searches, `@usernames` or links
 - Links to other websites open in your normal browser
 
@@ -165,8 +168,8 @@ It writes `dist\RotMaxxing-<version>-x64.msi`.
 
 ## How it works
 
-RotMaxxing is one window with three WebView2 views: the app's own UI (sidebar,
-top bar, settings and downloads pages, served from inside the exe) and one view
+RotMaxxing is one window with three WebView2 views: the app's own UI (bottom
+bar, settings and downloads pages, served from inside the exe) and one view
 per site, created the first time you open it. It uses
 [wry](https://github.com/tauri-apps/wry) and [tao](https://github.com/tauri-apps/tao)
 (the window and webview libraries behind Tauri) directly, plus
