@@ -35,12 +35,10 @@ const PAUSE_JS: &str = r#"document.querySelectorAll("video,audio").forEach(m=>{t
 
 const PIP_JS: &str = r#"(async () => {
   if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return 'exit'; }
-  // TikTok photo posts have no video: they get their own picture-in-picture window.
+  // On TikTok picture in picture shows the app's mirror, which animates every change of post.
   if (location.hostname.endsWith('tiktok.com') && window.__rdPhotoPip) {
-    const onScreen = (el) => { const r = el.getBoundingClientRect();
-      return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); };
-    const area = (sel) => Math.max(0, ...[...document.querySelectorAll(sel)].map(onScreen));
-    if (area('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]') > area('video')) return await window.__rdPhotoPip();
+    const r = await window.__rdPhotoPip();
+    if (r !== 'none') return r;
   }
   const vis = (v) => { const r = v.getBoundingClientRect();
     return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); };

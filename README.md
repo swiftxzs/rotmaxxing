@@ -47,9 +47,9 @@
 - **Picture in picture.** Press the PiP button (or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>) and
   the video keeps playing in a small floating window. Its next and previous buttons move to the
   next post without leaving it.
-- **Photo posts in picture in picture too.** On a TikTok photo post, the floating window shows
-  the photo the slideshow is on and follows it. When the next post has a different shape
-  (portrait, square, landscape), the window morphs to it with a short animation.
+- **Smooth changes between posts.** On TikTok, every change of post in picture in picture is
+  animated: the window reshapes to the next post (portrait, square, landscape) on a spring curve
+  and the pictures cross-fade. Photo posts work too: the window follows the slideshow.
 - **Auto next** (off until you turn it on in Settings). When a video or reel ends, the feed moves
   on to the next post, in the window or in picture in picture.
 - **Search bar** for searches, `@usernames` or pasted links, plus a *For you / Following* switch to
