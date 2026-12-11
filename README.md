@@ -35,8 +35,13 @@ which does the same for YouTube.
 
 ## Features
 
-**No ads**
-- Ad, pixel and analytics requests are cancelled before they load
+**Auto next**
+- When a video or reel ends, the next post starts on its own. Turn it off in Settings
+
+**No ads, no tracking**
+- Ad, pixel and analytics requests are cancelled before they load, and so is the sites' own
+  telemetry: TikTok's event logging and monitoring, and Instagram's logging and metrics beacons
+- Common third-party ad and tracking networks are blocked too
 - Sponsored posts are hidden from both feeds. TikTok ads are taken out of the feed before
   they load, so they never play
 - A shield in the bottom bar counts what was blocked
@@ -67,8 +72,7 @@ which does the same for YouTube.
 **Everything else**
 - Both apps one click apart in a slim bottom bar, so the sites get almost the whole window,
   each with its own sign-in kept on your computer
-- Picture in picture for any video, with next and previous buttons to skip to the next post
-  without leaving it. Full screen, zoom, back and forward
+- Picture in picture for any video, with next and previous buttons to skip to the next post without leaving it. Full screen, zoom, back and forward
 - A search bar that takes searches, `@usernames` or links
 - Links to other websites open in your normal browser
 

@@ -60,24 +60,66 @@ const AUTH_HOSTS: &[&str] = &[
     "twitter.com",
 ];
 
+/// Ad networks, trackers and the sites' own analytics hosts: every request to
+/// them (and their subdomains) is cancelled.
 const BLOCKED_HOSTS: &[&str] = &[
+    // Google ads and analytics
     "doubleclick.net",
     "googlesyndication.com",
     "googleadservices.com",
     "google-analytics.com",
     "googletagmanager.com",
+    "googletagservices.com",
+    "adservice.google.com",
+    // TikTok ads, pixel and analytics
     "analytics.tiktok.com",
     "analytics-sg.tiktok.com",
     "ads.tiktok.com",
     "business-api.tiktok.com",
+    "log.byteoversea.com",
+    "log.tiktokv.com",
+    "log.tiktokv.us",
+    // Meta pixel, audience network and ads
     "connect.facebook.net",
     "pixel.facebook.com",
     "an.facebook.com",
+    "an.instagram.com",
+    // Common third-party ad and tracking networks
+    "scorecardresearch.com",
+    "adnxs.com",
+    "amazon-adsystem.com",
+    "criteo.com",
+    "criteo.net",
+    "taboola.com",
+    "outbrain.com",
+    "branch.io",
+    "app-measurement.com",
+    "hotjar.com",
+    "segment.io",
+    "mixpanel.com",
+    "sentry.io",
+];
+
+/// TikTok's telemetry servers come in numbered and regional variants
+/// (mcs-sg.tiktokv.com, mon16-normal-useast5.tiktokv.us, ...): the first
+/// part of the host name, followed by nothing, a digit or a dash.
+const BLOCKED_HOST_PATTERNS: &[(&str, &[&str])] = &[
+    // Event logging (every view, scroll and tap), and performance monitoring.
+    ("mcs", &["tiktokv.com", "tiktokv.us", "tiktokv.eu", "tiktokw.us", "tiktokw.eu"]),
+    ("mon", &["tiktokv.com", "tiktokv.us", "tiktokv.eu", "tiktokw.us", "tiktokw.eu"]),
+    ("log", &["tiktokv.com", "tiktokv.us", "tiktokv.eu", "tiktokw.us", "byteoversea.com"]),
 ];
 
 const BLOCKED_PREFIXES: &[&str] = &[
+    // Instagram's own event logging and metrics beacons
     "https://www.instagram.com/logging_client_events",
     "https://www.instagram.com/ajax/bz",
+    "https://www.instagram.com/ajax/qm/",
+    "https://www.instagram.com/api/v1/web/logging",
+    "https://graph.instagram.com/logging_client_events",
+    // Instagram telling Facebook who is signed in
+    "https://www.facebook.com/ig_xsite_user_info",
+    // Meta pixel
     "https://www.facebook.com/tr/",
     "https://www.facebook.com/tr?",
 ];
@@ -86,15 +128,27 @@ const BLOCKED_PREFIXES: &[&str] = &[
 /// ordinary page traffic never pays for the check.
 pub fn block_filters() -> Vec<String> {
     let mut v: Vec<String> = BLOCKED_HOSTS.iter().map(|h| format!("*://*{h}/*")).collect();
+    for (first, domains) in BLOCKED_HOST_PATTERNS {
+        v.extend(domains.iter().map(|d| format!("*://{first}*.{d}/*")));
+    }
     v.extend(BLOCKED_PREFIXES.iter().map(|p| format!("{p}*")));
     v
+}
+
+fn matches_pattern(host: &str) -> bool {
+    BLOCKED_HOST_PATTERNS.iter().any(|(first, domains)| {
+        let label = host.split('.').next().unwrap_or("");
+        let rest = &host[label.len()..];
+        label.strip_prefix(first).is_some_and(|tail| tail.is_empty() || tail.starts_with(|c: char| c == '-' || c.is_ascii_digit()))
+            && domains.iter().any(|d| rest == format!(".{d}"))
+    })
 }
 
 pub fn should_block(url: &str) -> bool {
     if BLOCKED_PREFIXES.iter().any(|p| url.starts_with(p)) {
         return true;
     }
-    host_of(url).is_some_and(|h| matches_any(&h, BLOCKED_HOSTS))
+    host_of(url).is_some_and(|h| matches_any(&h, BLOCKED_HOSTS) || matches_pattern(&h))
 }
 
 pub fn platform_for(url: &str) -> Option<&'static Platform> {
@@ -151,6 +205,18 @@ pub fn encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn blocking() {
+        for u in ["https://mcs-sg.tiktokv.com/v1/list", "https://mon.tiktokv.com/monitor_web/settings", "https://mon16-normal-useast5.tiktokv.us/x",
+                  "https://www.instagram.com/ajax/qm/?x=1", "https://analytics.tiktok.com/i18n/pixel/events.js", "https://www.facebook.com/ig_xsite_user_info/"] {
+            assert!(should_block(u), "{u}");
+        }
+        for u in ["https://www.tiktok.com/api/recommend/item_list/", "https://mssdk-sg.tiktok.com/web/resource", "https://v16-webapp.tiktok.com/x/video",
+                  "https://money.tiktokv.com/x", "https://www.instagram.com/api/graphql", "https://monitor.example.com/"] {
+            assert!(!should_block(u), "{u}");
+        }
+    }
+
     #[test]
     fn download_links() {
         assert!(is_media_url("https://p16-common-sign.tiktokcdn.com/x.jpeg?sig=1"));

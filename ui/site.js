@@ -482,6 +482,37 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     } catch (e) { /* not supported */ }
   }
   document.addEventListener('enterpictureinpicture', bindPipButtons, true);
+
+  // ---- Auto next: go on to the next post when a video ends -------------------
+  // Both sites loop their videos, so "ended" rarely fires: a jump from the last
+  // moment back to the start counts as an end too, unless the viewer seeked.
+  // Only the video being watched (playing, mostly on screen, or in picture in
+  // picture) counts. On by default; switched off in Settings.
+  const watched = (v) => {
+    if (v === document.pictureInPictureElement) return true;
+    if (v.paused || document.hidden) return false;
+    const r = box(v);
+    const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+    return r.height > 200 && h > r.height * 0.6;
+  };
+  let lastAuto = 0;
+  function videoEnded(v) {
+    if (filters.autoNext === false || !watched(v) || Date.now() - lastAuto < 2500) return;
+    lastAuto = Date.now();
+    skip(1);
+  }
+  document.addEventListener('seeking', (e) => { if (e.target.tagName === 'VIDEO') e.target.__rdSeek = Date.now(); }, true);
+  document.addEventListener('ended', (e) => { if (e.target.tagName === 'VIDEO') videoEnded(e.target); }, true);
+  document.addEventListener('timeupdate', (e) => {
+    const v = e.target;
+    if (v.tagName !== 'VIDEO') return;
+    const t = v.currentTime, last = v.__rdLast || 0, d = v.duration;
+    v.__rdLast = t;
+    // Ignore loops caused by a seek the viewer made; a loop's own seek is
+    // fired in the same instant, so only older seeks count.
+    const userSeek = v.__rdSeek && Date.now() - v.__rdSeek < 1500 && !(d && last > d - 1.2);
+    if (d > 3 && isFinite(d) && last > d - 1.2 && t < 1 && !userSeek) videoEnded(v);
+  }, true);
   document.addEventListener('playing', () => { if (document.pictureInPictureElement) bindPipButtons(); }, true);
 
   // ---- In-page navigation (both sites are single-page apps) -------------------
