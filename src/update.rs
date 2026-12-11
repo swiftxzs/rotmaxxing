@@ -149,7 +149,7 @@ pub fn install_after_exit(msi: &PathBuf) -> Result<(), String> {
     let script = format!(
         "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.WaitForExit(20000) | Out-Null }}; \
          $msi = $env:ROTMAXXING_MSI; $exe = $env:ROTMAXXING_EXE; \
-         Start-Process msiexec.exe -ArgumentList @('/i', $msi, '/passive', '/norestart') -Wait; \
+         Start-Process msiexec.exe -ArgumentList @('/i', ('\"' + $msi + '\"'), '/passive', '/norestart') -Wait; \
          Start-Process -FilePath $exe; Remove-Item -LiteralPath $msi -ErrorAction SilentlyContinue"
     );
     Command::new("powershell.exe")

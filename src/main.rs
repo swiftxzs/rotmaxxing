@@ -1129,6 +1129,7 @@ fn main() {
                 app.save_all();
                 app.sites.clear();
                 *control_flow = ControlFlow::Exit;
+                return;
             }
             Event::UserEvent(ev) => app.handle(ev),
             Event::MainEventsCleared => app.flush_downloads(),

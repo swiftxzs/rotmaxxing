@@ -196,16 +196,20 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
 
   function flush() {
     pending = false;
-    if (!document.body || !needsScan()) { queue.clear(); return; }
-    if (fullScan || queue.size > 400) {
-      fullScan = false;
-      queue.clear();
-      scanRoot(document.body);
+    if (!document.body) { queue.clear(); return; }
+    if (needsScan()) {
+      if (fullScan || queue.size > 400) {
+        fullScan = false;
+        queue.clear();
+        scanRoot(document.body);
+      } else {
+        for (const n of queue) if (n.isConnected && !n.closest(`[${HIDDEN_ATTR}]`)) scanRoot(n);
+        queue.clear();
+      }
+      if (newlyHidden) { post({ t: 'hidden', n: newlyHidden }); newlyHidden = 0; }
     } else {
-      for (const n of queue) if (n.isConnected && !n.closest(`[${HIDDEN_ATTR}]`)) scanRoot(n);
       queue.clear();
     }
-    if (newlyHidden) { post({ t: 'hidden', n: newlyHidden }); newlyHidden = 0; }
     if (!document.hidden) { if (site === 'instagram') igScan(); else ttScan(); }
   }
 
@@ -220,14 +224,15 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     flush();
     new MutationObserver((records) => {
       if (!styleEl || !styleEl.isConnected) applyCss();
-      if (!needsScan()) return;
+      let added = false;
+      const scan = needsScan();
       for (const r of records) {
         for (const n of r.addedNodes) {
-          if (n.nodeType === 1) queue.add(n);
-          else if (n.nodeType === 3 && n.parentElement) queue.add(n.parentElement);
+          if (n.nodeType === 1) { added = true; if (scan) queue.add(n); }
+          else if (scan && n.nodeType === 3 && n.parentElement) { added = true; queue.add(n.parentElement); }
         }
       }
-      if (queue.size) schedule();
+      if (added) schedule();
     }).observe(document.documentElement, { childList: true, subtree: true });
     if (site === 'tiktok') {
       trackDirection();
@@ -1001,6 +1006,10 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   };
   async function pip() {
     if (document.pictureInPictureElement) return document.exitPictureInPicture();
+    if (site === 'tiktok' && window.__rdPhotoPip) {
+      const r = await window.__rdPhotoPip();
+      if (r !== 'none') return;
+    }
     const vis = (v) => { const r = v.getBoundingClientRect();
       return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); };
     const v = [...document.querySelectorAll('video')].filter((x) => x.readyState > 0).sort((a, b) => vis(b) - vis(a))[0];

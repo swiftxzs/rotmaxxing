@@ -45,6 +45,16 @@ pub fn init(on_action: impl Fn(&'static str) + Send + Sync + 'static) {
     std::thread::spawn(run_thread);
 }
 
+/// Wake the overlay thread (e.g. when the PiP HWND is first discovered).
+pub fn wake() {
+    let h = OVERLAY_HWND.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as _)), WM_SYNC, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 /// Update the active post's PiP Like/Save state (called from IPC on the UI thread).
 pub fn set_state(open: bool, liked: bool, saved: bool, can_like: bool, can_save: bool) {
     let mut f = 0u8;
@@ -54,12 +64,7 @@ pub fn set_state(open: bool, liked: bool, saved: bool, can_like: bool, can_save:
     if can_like { f |= FLAG_CAN_LIKE; }
     if can_save { f |= FLAG_CAN_SAVE; }
     FLAGS.store(f, Ordering::SeqCst);
-    let h = OVERLAY_HWND.load(Ordering::Relaxed);
-    if h != 0 {
-        unsafe {
-            let _ = PostMessageW(Some(HWND(h as _)), WM_SYNC, WPARAM(0), LPARAM(0));
-        }
-    }
+    wake();
 }
 
 struct Layout {
@@ -237,19 +242,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
 }
 
-fn hide(hwnd: HWND, st: &mut OverlayState) {
+fn hide(hwnd: HWND, st: &mut OverlayState, kill_timer: bool) {
     if st.visible {
         unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
         st.visible = false;
     }
-    if st.timer_on {
+    if kill_timer && st.timer_on {
         unsafe { let _ = KillTimer(Some(hwnd), TIMER_ID); }
         st.timer_on = false;
     }
     st.alpha = 0.0;
     st.leave_ticks = 0;
     st.peek_ticks = 0;
-    st.prev_flags = 0;
+    if kill_timer {
+        st.prev_flags = 0;
+    }
     st.hover = None;
     st.pressed = None;
     st.layout = None;
@@ -260,33 +267,37 @@ fn tick(hwnd: HWND, force: bool) {
     let pip_raw = crate::win::pip_hwnd();
     let Ok(mut st) = STATE.lock() else { return };
 
-    if flags & FLAG_OPEN == 0 || pip_raw == 0 {
-        hide(hwnd, &mut st);
+    if flags & FLAG_OPEN == 0 {
+        hide(hwnd, &mut st, true);
         return;
     }
     if !st.timer_on {
         unsafe { SetTimer(Some(hwnd), TIMER_ID, 33, None); }
         st.timer_on = true;
     }
+    if pip_raw == 0 {
+        hide(hwnd, &mut st, false);
+        return;
+    }
     let pip_hwnd = HWND(pip_raw as _);
     unsafe {
         if !IsWindow(Some(pip_hwnd)).as_bool() || !IsWindowVisible(pip_hwnd).as_bool() || IsIconic(pip_hwnd).as_bool() {
-            hide(hwnd, &mut st);
+            hide(hwnd, &mut st, false);
             return;
         }
     }
     let mut pip_rect = RECT::default();
     if unsafe { GetWindowRect(pip_hwnd, &mut pip_rect) }.is_err() {
-        hide(hwnd, &mut st);
+        hide(hwnd, &mut st, false);
         return;
     }
     if pip_rect.right - pip_rect.left < 120 || pip_rect.bottom - pip_rect.top < 120 {
-        hide(hwnd, &mut st);
+        hide(hwnd, &mut st, false);
         return;
     }
     let dpi = unsafe { GetDpiForWindow(pip_hwnd) };
     let Some(layout) = Layout::for_pip(pip_rect, dpi, flags) else {
-        hide(hwnd, &mut st);
+        hide(hwnd, &mut st, false);
         return;
     };
 

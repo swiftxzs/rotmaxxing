@@ -274,7 +274,7 @@ function renderUsage() {
   const days = [];
   for (let i = 6; i >= 0; i--) {
     const d = new Date(Date.now() - i * 864e5);
-    const key = d.toISOString().slice(0, 10);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const u = (i === 0 ? state.usage : usageDays[key]) || usageDays[key] || {};
     days.push({ label: d.toLocaleDateString(undefined, { weekday: 'short' }), tt: u.tiktok || 0, ig: u.instagram || 0 });
   }

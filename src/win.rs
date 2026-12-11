@@ -354,6 +354,8 @@ unsafe extern "system" fn on_pip_moved(
             p.sizing = false;
             p.since = time;
             pin(&mut p);
+            drop(p);
+            crate::pip_overlay::wake();
             return;
         }
         if event == EVENT_SYSTEM_MOVESIZESTART {
