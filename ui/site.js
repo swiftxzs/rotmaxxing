@@ -618,6 +618,14 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     let sound = null;
     v.addEventListener('pause', () => { if (!document.pictureInPictureElement) return; sound = postSound(); if (sound) sound.pause(); });
     v.addEventListener('play', () => { if (sound) sound.play().catch(() => {}); sound = null; });
+    // The window's mute button mutes the post (the mirror itself has no sound).
+    v.addEventListener('volumechange', () => {
+      if (v.__rdSyncing) { v.__rdSyncing = false; return; }
+      if (!document.pictureInPictureElement) return;
+      pipMuted = v.muted;
+      const m = pipMedia();
+      if (m) m.muted = v.muted;
+    });
     v.addEventListener('leavepictureinpicture', () => {
       stopped = true;
       cancelAnimationFrame(raf); clearTimeout(timer);
@@ -678,21 +686,72 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   // The sites set their own media handlers as videos change, so ours are put
   // back whenever a video starts while picture in picture is open.
   const setHandler = navigator.mediaSession ? navigator.mediaSession.setActionHandler.bind(navigator.mediaSession) : null;
+  // The mirror is a stream, which the browser would show as LIVE with no pause
+  // button. Giving it play, pause and seek handlers and the post's position makes
+  // the window show a pause button and a progress bar for the post instead.
+  const mirrorOpen = () => { const p = document.pictureInPictureElement; return !!(p && p.__rdMirror); };
+  let pipPaused = null; // what the window's pause button paused
+  const pipMedia = () => window.__rdPhotoPipMirror || postSound() || pipPaused;
+  let pipMuted = null; // set by the window's mute button
+  function syncPipPosition() {
+    if (!mirrorOpen() || !navigator.mediaSession) return;
+    const m = pipMedia();
+    // The window's play/pause and mute icons follow the mirror, so it mirrors the post.
+    const mv = mirrorVideo;
+    if (m && mv) {
+      if (m.paused !== mv.paused) { if (m.paused) mv.pause(); else mv.play().catch(() => {}); }
+      if (pipMuted != null && m.muted !== pipMuted) m.muted = pipMuted;
+      else if (pipMuted == null && mv.muted !== m.muted) { mv.__rdSyncing = true; mv.muted = m.muted; }
+    }
+    try {
+      if (m && isFinite(m.duration) && m.duration > 0 && navigator.mediaSession.setPositionState) {
+        navigator.mediaSession.setPositionState({ duration: m.duration, position: Math.min(m.currentTime, m.duration), playbackRate: m.playbackRate || 1 });
+      }
+      navigator.mediaSession.playbackState = m && !m.paused ? 'playing' : 'paused';
+    } catch (e) { /* bad numbers mid-load */ }
+  }
+  const PIP_ACTIONS = ['nexttrack', 'previoustrack', 'play', 'pause', 'seekto'];
   function bindPipButtons() {
     if (!setHandler) return;
     try {
-      setHandler('nexttrack', () => skip(1));
-      setHandler('previoustrack', () => skip(-1));
+      setHandler('nexttrack', () => { pipPaused = null; if (mirrorVideo && mirrorVideo.paused) mirrorVideo.play().catch(() => {}); skip(1); });
+      setHandler('previoustrack', () => { pipPaused = null; if (mirrorVideo && mirrorVideo.paused) mirrorVideo.play().catch(() => {}); skip(-1); });
+      if (mirrorOpen()) {
+        setHandler('pause', () => { const m = pipMedia(); if (m) { m.pause(); pipPaused = m; } if (mirrorVideo) mirrorVideo.pause(); syncPipPosition(); });
+        setHandler('play', () => {
+          const v = window.__rdPhotoPipMirror;
+          const m = (v && v.paused ? v : null) || pipPaused || pipMedia();
+          if (m) m.play().catch(() => {});
+          if (mirrorVideo) mirrorVideo.play().catch(() => {});
+          pipPaused = null;
+          syncPipPosition();
+        });
+        setHandler('seekto', (d) => { const m = pipMedia(); if (m && d.seekTime != null) m.currentTime = d.seekTime; syncPipPosition(); });
+        syncPipPosition();
+      }
     } catch (e) { /* not supported */ }
   }
-  // While picture in picture is open the site can't take next/previous over.
+  // While picture in picture is open the site can't take these buttons over.
   if (setHandler) {
     navigator.mediaSession.setActionHandler = (action, handler) => {
-      if (document.pictureInPictureElement && (action === 'nexttrack' || action === 'previoustrack')) return;
+      if (document.pictureInPictureElement && PIP_ACTIONS.includes(action)) return;
       return setHandler(action, handler);
     };
   }
   document.addEventListener('enterpictureinpicture', bindPipButtons, true);
+  for (const ev of ['timeupdate', 'play', 'pause', 'durationchange', 'loadedmetadata']) {
+    document.addEventListener(ev, (e) => { if (e.target !== mirrorVideo) syncPipPosition(); }, true);
+  }
+  // Closed: give the buttons back to the site.
+  document.addEventListener('leavepictureinpicture', (e) => {
+    if (!e.target.__rdMirror || !setHandler) return;
+    pipPaused = null; pipMuted = null;
+    setTimeout(() => {
+      if (document.pictureInPictureElement) return;
+      for (const a of ['play', 'pause', 'seekto']) { try { setHandler(a, null); } catch (err) { /* fine */ } }
+      try { navigator.mediaSession.setPositionState(); navigator.mediaSession.playbackState = 'none'; } catch (err) { /* fine */ }
+    }, 0);
+  }, true);
 
   // ---- While picture in picture is open, the window doesn't show the video too ----
   // The post's video keeps playing (picture in picture copies its frames, and
