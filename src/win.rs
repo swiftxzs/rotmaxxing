@@ -236,6 +236,11 @@ pub fn pip_busy() {
     PIP_FIT.fetch_add(1, Ordering::SeqCst);
 }
 
+/// The most recently seen picture-in-picture window handle, or 0 if none.
+pub fn pip_hwnd() -> isize {
+    PIP.lock().map(|p| p.hwnd).unwrap_or(0)
+}
+
 /// The page finished changing the picture's shape. The browser kept the
 /// window's height while it followed (so it may have grown or shrunk); once
 /// everything has stood still for a moment the window is scaled back to the

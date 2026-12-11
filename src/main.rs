@@ -3,6 +3,7 @@
 //! are WebView2 views sharing one browser process; nothing is bundled.
 
 mod downloads;
+mod pip_overlay;
 mod platforms;
 mod store;
 mod update;
@@ -89,6 +90,8 @@ enum Ev {
     UpdateFound(update::Release),
     /// Close the app (an update is about to be installed).
     Quit,
+    /// Like or Save clicked on the picture-in-picture overlay.
+    PipAction(&'static str),
 }
 
 #[derive(Default)]
@@ -130,6 +133,7 @@ struct App {
     last_state: String,
     update: Option<update::Release>,
     auto_update: Arc<AtomicBool>,
+    pip_tab: Option<&'static str>,
 }
 
 fn serve(path: &str) -> Response<Cow<'static, [u8]>> {
@@ -496,6 +500,22 @@ impl App {
                     }
                     Some("pipbusy") => win::pip_busy(),
                     Some("pipsettled") => win::pip_settled(),
+                    Some("pipstate") => {
+                        let open = msg["open"].as_bool().unwrap_or(false);
+                        if open {
+                            self.pip_tab = Some(id);
+                            pip_overlay::set_state(
+                                true,
+                                msg["liked"].as_bool().unwrap_or(false),
+                                msg["saved"].as_bool().unwrap_or(false),
+                                msg["canLike"].as_bool().unwrap_or(false),
+                                msg["canSave"].as_bool().unwrap_or(false),
+                            );
+                        } else if self.pip_tab == Some(id) || self.pip_tab.is_none() {
+                            self.pip_tab = None;
+                            pip_overlay::set_state(false, false, false, false, false);
+                        }
+                    }
                     Some("hidden") => {
                         self.blocked.fetch_add(msg["n"].as_u64().unwrap_or(0).min(100), Ordering::Relaxed);
                     }
@@ -568,6 +588,13 @@ impl App {
                 self.update = Some(rel);
             }
             Ev::Quit => {}
+            Ev::PipAction(kind) => {
+                let tab = self.pip_tab.unwrap_or(self.page);
+                if let Some(wv) = self.sites.get(tab) {
+                    let js = format!("window.__rdPipAction && window.__rdPipAction({kind:?})");
+                    win::eval_with_gesture(&wv.webview(), &js);
+                }
+            }
             Ev::MediaUrl(reply, id, url) => {
                 let res = match url {
                     Some(u) => {
@@ -1009,6 +1036,10 @@ fn main() {
     let dl = downloads::Downloads::new(saved, store::data_dir().join("bin"), Arc::new(move || {
         let _ = np.send_event(Ev::Downloads);
     }));
+    let pp = proxy.clone();
+    pip_overlay::init(move |kind| {
+        let _ = pp.send_event(Ev::PipAction(kind));
+    });
 
     let mut app = App {
         hwnd,
@@ -1040,6 +1071,7 @@ fn main() {
         last_state: String::new(),
         update: None,
         auto_update: Arc::new(AtomicBool::new(true)),
+        pip_tab: None,
     };
     app.auto_update.store(app.settings.bool("checkUpdates"), Ordering::Relaxed);
     // Look for a new release shortly after starting, then every six hours.

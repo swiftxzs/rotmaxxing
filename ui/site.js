@@ -777,6 +777,108 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   document.addEventListener('enterpictureinpicture', syncPipView, true);
   document.addEventListener('leavepictureinpicture', syncPipView, true);
 
+  // ---- Like and Save from the picture-in-picture overlay ----------------------
+  // Finds the active post's Like and Save buttons on TikTok or Instagram,
+  // reports their state to the app's overlay bar, and clicks them on request.
+  const parseRgb = (s) => {
+    const m = s && s.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+    return m ? [+m[1], +m[2], +m[3]] : null;
+  };
+  const closestVisible = (els, refY) => {
+    let best = null, bestD = Infinity;
+    for (const el of els) {
+      const r = box(el);
+      if (r.width < 8 || r.height < 8) continue;
+      if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      const d = Math.abs((r.top + r.bottom) / 2 - refY);
+      if (d < bestD) { bestD = d; best = el; }
+    }
+    return best;
+  };
+  function ttAction(kind) {
+    const sel = kind === 'like'
+      ? '[data-e2e="like-icon"], [data-e2e="browse-like-icon"]'
+      : '[data-e2e="favorite-icon"], [data-e2e="browse-collect-icon"], [data-e2e="collect-icon"], [data-e2e="undefined-icon"]';
+    const icon = closestVisible(document.querySelectorAll(sel), innerHeight / 2);
+    if (!icon) return null;
+    const btn = icon.closest('button, [role="button"]') || icon;
+    const aria = btn.getAttribute('aria-label') || '';
+    const pressed = btn.getAttribute('aria-pressed') === 'true';
+    const svg = icon.querySelector('svg') || btn.querySelector('svg');
+    const target = (svg && svg.querySelector('path, polygon')) || svg || icon;
+    const rgb = parseRgb(getComputedStyle(target).fill) || parseRgb(getComputedStyle(target).color);
+    const active = kind === 'like'
+      ? pressed || /unlike|remove like/i.test(aria) || !!(rgb && rgb[0] > 200 && rgb[1] < 100 && rgb[2] < 120)
+      : pressed || /remove from fav|unsave/i.test(aria) || !!(rgb && rgb[0] > 210 && rgb[1] > 150 && rgb[2] < 90);
+    return { btn, active };
+  }
+  function igScope() {
+    const p = document.pictureInPictureElement;
+    const v = (p && !p.__rdMirror && p.isConnected ? p : null)
+      || [...document.querySelectorAll('video')].filter((x) => x.readyState > 0).sort((a, b) => onScreen(b) - onScreen(a))[0];
+    if (v) {
+      const art = v.closest('article, [role="dialog"]');
+      if (art) return { scope: art, refY: (box(v).top + box(v).bottom) / 2 };
+      // Reels have no <article>: climb from the video until the post's Like icon is inside.
+      for (let e = v.parentElement; e && e !== document.body && e.tagName !== 'MAIN'; e = e.parentElement) {
+        if (e.querySelector('svg[aria-label="Like"], svg[aria-label="Unlike"]')) {
+          return { scope: e, refY: (box(v).top + box(v).bottom) / 2 };
+        }
+      }
+    }
+    return { scope: document, refY: innerHeight / 2 };
+  }
+  function igAction(kind) {
+    const { scope, refY } = igScope();
+    const sel = kind === 'like'
+      ? 'svg[aria-label="Like"], svg[aria-label="Unlike"]'
+      : 'svg[aria-label="Save"], svg[aria-label="Remove"]';
+    let svgs = [...scope.querySelectorAll(sel)];
+    if (kind === 'save') {
+      // Only bookmark icons (Instagram uses "Remove" when a post is saved).
+      svgs = svgs.filter((s) => s.closest('button, [role="button"]') && s.querySelector('polygon, path'));
+    }
+    const svg = closestVisible(svgs, refY);
+    if (!svg) return null;
+    const btn = svg.closest('button, [role="button"]') || svg.parentElement;
+    const aria = svg.getAttribute('aria-label') || '';
+    const rgb = parseRgb(getComputedStyle(svg).fill) || parseRgb(getComputedStyle(svg).color);
+    const active = kind === 'like'
+      ? /^unlike$/i.test(aria) || !!(rgb && rgb[0] > 200 && rgb[1] < 90 && rgb[2] < 100)
+      : /^remove$/i.test(aria);
+    return { btn, active };
+  }
+  const getAction = (kind) => (site === 'tiktok' ? ttAction(kind) : igAction(kind));
+  let lastPipState = '';
+  function pushPipState(force) {
+    const open = !!document.pictureInPictureElement;
+    const like = open ? getAction('like') : null;
+    const save = open ? getAction('save') : null;
+    const state = {
+      t: 'pipstate',
+      open,
+      liked: !!(like && like.active),
+      saved: !!(save && save.active),
+      canLike: !!like,
+      canSave: !!save,
+    };
+    const key = JSON.stringify(state);
+    if (!force && key === lastPipState) return;
+    lastPipState = key;
+    post(state);
+  }
+  window.__rdPipAction = (kind) => {
+    const a = getAction(kind);
+    if (!a) return 'none';
+    a.btn.click();
+    setTimeout(() => pushPipState(true), 120);
+    setTimeout(() => pushPipState(true), 500);
+    return 'ok';
+  };
+  document.addEventListener('enterpictureinpicture', () => { setTimeout(() => pushPipState(true), 150); }, true);
+  document.addEventListener('leavepictureinpicture', () => { setTimeout(() => pushPipState(true), 50); }, true);
+  setInterval(() => { if (document.pictureInPictureElement) pushPipState(false); }, 400);
+
   // ---- Auto next: go on to the next post when a video ends -------------------
   // Both sites loop their videos, so "ended" rarely fires: a jump from the last
   // moment back to the start counts as an end too, unless the viewer seeked.
