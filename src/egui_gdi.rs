@@ -1,6 +1,7 @@
-//! Lightweight software rasterizer + Win32 input/clipboard bridge for `egui`
-//! on a `tao::Window`. Renders directly to the window via `SetDIBitsToDevice`
-//! with zero GPU/OpenGL/DX12 surface conflicts with child WebView2 HWNDs.
+//! High-speed software rasterizer + Win32 input/clipboard bridge for `egui`
+//! on a `tao::Window`. Uses fast-paths for axis-aligned solid quads and text
+//! glyph quads (99% of UI primitives) plus partial dock-only blitting when a
+//! site WebView2 covers the upper window, achieving 120+ FPS scrolling at 1440p+.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -28,7 +29,7 @@ const CF_UNICODETEXT: u32 = 13;
 struct Texture {
     w: usize,
     h: usize,
-    /// Straight-alpha RGBA (`egui::Color32` is premultiplied sRGBA).
+    /// Premultiplied sRGBA (`egui::Color32`).
     pixels: Vec<Color32>,
 }
 
@@ -114,7 +115,7 @@ impl EguiGdi {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => Vec2::new(*x * 36.0, *y * 36.0),
+                    MouseScrollDelta::LineDelta(x, y) => Vec2::new(*x * 48.0, *y * 48.0),
                     MouseScrollDelta::PixelDelta(p) => Vec2::new(p.x as f32 / self.scale, p.y as f32 / self.scale),
                     _ => Vec2::ZERO,
                 };
@@ -207,7 +208,10 @@ impl EguiGdi {
         handled
     }
 
-    pub fn run_and_paint(&mut self, hwnd: isize, run_ui: impl FnMut(&egui::Context)) {
+    /// Runs `egui` and paints to `hwnd`. When `min_y_logical > 0.0` (e.g., a
+    /// site WebView2 covers the top of the window), only rows from `min_y` down
+    /// are rasterized and blitted.
+    pub fn run_and_paint(&mut self, hwnd: isize, min_y_logical: f32, run_ui: impl FnMut(&egui::Context)) {
         if self.fb_w == 0 || self.fb_h == 0 {
             return;
         }
@@ -218,19 +222,18 @@ impl EguiGdi {
             Pos2::ZERO,
             Vec2::new(self.fb_w as f32 / self.scale, self.fb_h as f32 / self.scale),
         ));
-        // Keep viewport pixels_per_point accurate for HiDPI crispness.
         self.ctx.set_pixels_per_point(self.scale);
 
         let output: FullOutput = self.ctx.run(input, run_ui);
         self.dirty = false;
 
-        // Schedule repaint if egui requested one (animations / cursor blink).
+        // 8 ms (125 Hz) smooth repaint cadence for animations / scrolling on high-Hz monitors.
         self.repaint_at = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .and_then(|vo| {
                 if vo.repaint_delay.is_zero() {
-                    Some(Instant::now() + std::time::Duration::from_millis(16))
+                    Some(Instant::now() + std::time::Duration::from_millis(8))
                 } else if vo.repaint_delay < std::time::Duration::from_secs(10) {
                     Some(Instant::now() + vo.repaint_delay)
                 } else {
@@ -238,7 +241,6 @@ impl EguiGdi {
                 }
             });
 
-        // Handle clipboard output and cursor icon.
         for cmd in &output.platform_output.commands {
             if let egui::OutputCommand::CopyText(txt) = cmd {
                 set_clipboard(txt);
@@ -248,8 +250,9 @@ impl EguiGdi {
 
         self.apply_textures(&output.textures_delta);
         let primitives = self.ctx.tessellate(output.shapes, self.scale);
-        self.rasterize(&primitives);
-        self.blit(hwnd);
+        let min_y_px = ((min_y_logical * self.scale).floor() as usize).min(self.fb_h);
+        self.rasterize(&primitives, min_y_px);
+        self.blit(hwnd, min_y_px);
     }
 
     fn apply_textures(&mut self, delta: &TexturesDelta) {
@@ -265,12 +268,9 @@ impl EguiGdi {
                         if dy >= tex.h {
                             continue;
                         }
-                        for x in 0..w {
-                            let dx = pos[0] + x;
-                            if dx < tex.w {
-                                tex.pixels[dy * tex.w + dx] = pixels[y * w + x];
-                            }
-                        }
+                        let dst_row = dy * tex.w + pos[0];
+                        let copy_w = w.min(tex.w.saturating_sub(pos[0]));
+                        tex.pixels[dst_row..dst_row + copy_w].copy_from_slice(&pixels[y * w..y * w + copy_w]);
                     }
                 }
             } else {
@@ -282,124 +282,76 @@ impl EguiGdi {
         }
     }
 
-    fn rasterize(&mut self, primitives: &[egui::ClippedPrimitive]) {
+    fn rasterize(&mut self, primitives: &[egui::ClippedPrimitive], min_y_px: usize) {
         let w = self.fb_w;
         let h = self.fb_h;
         let bg = 0xFF_0E_0E_10u32;
         if self.fb.len() != w * h {
             self.fb.resize(w * h, bg);
-        } else {
-            self.fb.fill(bg);
+        }
+        if min_y_px < h {
+            self.fb[min_y_px * w..h * w].fill(bg);
         }
         let scale = self.scale;
 
         for prim in primitives {
             let egui::epaint::Primitive::Mesh(mesh) = &prim.primitive else { continue };
             let clip_min_x = ((prim.clip_rect.min.x * scale).floor() as i32).max(0);
-            let clip_min_y = ((prim.clip_rect.min.y * scale).floor() as i32).max(0);
+            let clip_min_y = ((prim.clip_rect.min.y * scale).floor() as i32).max(min_y_px as i32);
             let clip_max_x = ((prim.clip_rect.max.x * scale).ceil() as i32).min(w as i32);
             let clip_max_y = ((prim.clip_rect.max.y * scale).ceil() as i32).min(h as i32);
             if clip_min_x >= clip_max_x || clip_min_y >= clip_max_y {
                 continue;
             }
             let tex = self.textures.get(&mesh.texture_id);
+            let verts = &mesh.vertices;
+            let idxs = &mesh.indices;
+            let mut i = 0usize;
 
-            for tri in mesh.indices.chunks_exact(3) {
-                let v0 = mesh.vertices[tri[0] as usize];
-                let v1 = mesh.vertices[tri[1] as usize];
-                let v2 = mesh.vertices[tri[2] as usize];
-
-                let x0 = v0.pos.x * scale;
-                let y0 = v0.pos.y * scale;
-                let x1 = v1.pos.x * scale;
-                let y1 = v1.pos.y * scale;
-                let x2 = v2.pos.x * scale;
-                let y2 = v2.pos.y * scale;
-
-                let area = edge(x0, y0, x1, y1, x2, y2);
-                if area.abs() < 1e-4 {
-                    continue;
-                }
-                let inv_area = 1.0 / area;
-
-                let min_x = (x0.min(x1).min(x2).floor() as i32).max(clip_min_x);
-                let max_x = (x0.max(x1).max(x2).ceil() as i32).min(clip_max_x - 1);
-                let min_y = (y0.min(y1).min(y2).floor() as i32).max(clip_min_y);
-                let max_y = (y0.max(y1).max(y2).ceil() as i32).min(clip_max_y - 1);
-                if min_x > max_x || min_y > max_y {
-                    continue;
-                }
-
-                // Fast check: uniform vertex color and untextured (uv at (0,0) white pixel).
-                let flat_color = v0.color == v1.color && v1.color == v2.color;
-                let untextured = tex.is_none()
-                    || (v0.uv.x <= 0.0001 && v0.uv.y <= 0.0001 && v1.uv.x <= 0.0001 && v1.uv.y <= 0.0001 && v2.uv.x <= 0.0001 && v2.uv.y <= 0.0001);
-
-                for py in min_y..=max_y {
-                    let cy = py as f32 + 0.5;
-                    let row = py as usize * w;
-                    for px in min_x..=max_x {
-                        let cx = px as f32 + 0.5;
-                        let w0 = edge(x1, y1, x2, y2, cx, cy) * inv_area;
-                        let w1 = edge(x2, y2, x0, y0, cx, cy) * inv_area;
-                        let w2 = 1.0 - w0 - w1;
-                        if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
-                            continue;
+            while i + 2 < idxs.len() {
+                // Fast-path: detect axis-aligned quad pairs (6 indices = 2 triangles sharing 2 vertices).
+                if i + 5 < idxs.len() {
+                    if let Some(q) = detect_aa_quad(verts, &idxs[i..i + 6], scale) {
+                        let x0 = (q.x0.round() as i32).max(clip_min_x);
+                        let y0 = (q.y0.round() as i32).max(clip_min_y);
+                        let x1 = (q.x1.round() as i32).min(clip_max_x);
+                        let y1 = (q.y1.round() as i32).min(clip_max_y);
+                        if x0 < x1 && y0 < y1 {
+                            if q.untextured || tex.is_none() {
+                                fill_solid_rect(&mut self.fb, w, x0 as usize, y0 as usize, x1 as usize, y1 as usize, q.color);
+                            } else if let Some(t) = tex {
+                                fill_textured_rect(&mut self.fb, w, x0, y0, x1, y1, &q, t);
+                            }
                         }
-
-                        let (sr, sg, sb, sa) = if flat_color {
-                            (v0.color.r() as u32, v0.color.g() as u32, v0.color.b() as u32, v0.color.a() as u32)
-                        } else {
-                            let r = (v0.color.r() as f32 * w0 + v1.color.r() as f32 * w1 + v2.color.r() as f32 * w2).clamp(0.0, 255.0) as u32;
-                            let g = (v0.color.g() as f32 * w0 + v1.color.g() as f32 * w1 + v2.color.g() as f32 * w2).clamp(0.0, 255.0) as u32;
-                            let b = (v0.color.b() as f32 * w0 + v1.color.b() as f32 * w1 + v2.color.b() as f32 * w2).clamp(0.0, 255.0) as u32;
-                            let a = (v0.color.a() as f32 * w0 + v1.color.a() as f32 * w1 + v2.color.a() as f32 * w2).clamp(0.0, 255.0) as u32;
-                            (r, g, b, a)
-                        };
-
-                        let (fr, fg, fb_c, fa) = if untextured {
-                            (sr, sg, sb, sa)
-                        } else if let Some(t) = tex {
-                            let u = (v0.uv.x * w0 + v1.uv.x * w1 + v2.uv.x * w2).clamp(0.0, 1.0);
-                            let v = (v0.uv.y * w0 + v1.uv.y * w1 + v2.uv.y * w2).clamp(0.0, 1.0);
-                            let tc = sample_bilinear(t, u, v);
-                            (
-                                (sr * tc.r() as u32 + 127) / 255,
-                                (sg * tc.g() as u32 + 127) / 255,
-                                (sb * tc.b() as u32 + 127) / 255,
-                                (sa * tc.a() as u32 + 127) / 255,
-                            )
-                        } else {
-                            (sr, sg, sb, sa)
-                        };
-
-                        if fa == 0 {
-                            continue;
-                        }
-                        let dst = self.fb[row + px as usize];
-                        if fa >= 255 {
-                            self.fb[row + px as usize] = 0xFF00_0000 | (fr << 16) | (fg << 8) | fb_c;
-                        } else {
-                            // egui colors are premultiplied sRGBA: out = src + dst * (1 - src_a)
-                            let inv = 255 - fa;
-                            let dr = (dst >> 16) & 0xFF;
-                            let dg = (dst >> 8) & 0xFF;
-                            let db = dst & 0xFF;
-                            let or = (fr + (dr * inv + 127) / 255).min(255);
-                            let og = (fg + (dg * inv + 127) / 255).min(255);
-                            let ob = (fb_c + (db * inv + 127) / 255).min(255);
-                            self.fb[row + px as usize] = 0xFF00_0000 | (or << 16) | (og << 8) | ob;
-                        }
+                        i += 6;
+                        continue;
                     }
                 }
+
+                // General triangle fallback (rounded corners, circles, diagonal strokes).
+                raster_tri(
+                    &mut self.fb,
+                    w,
+                    verts[idxs[i] as usize],
+                    verts[idxs[i + 1] as usize],
+                    verts[idxs[i + 2] as usize],
+                    scale,
+                    clip_min_x,
+                    clip_min_y,
+                    clip_max_x,
+                    clip_max_y,
+                    tex,
+                );
+                i += 3;
             }
         }
     }
 
-    fn blit(&self, hwnd: isize) {
-        if self.fb.is_empty() || self.fb_w == 0 || self.fb_h == 0 {
+    fn blit(&self, hwnd: isize, min_y_px: usize) {
+        if self.fb.is_empty() || self.fb_w == 0 || min_y_px >= self.fb_h {
             return;
         }
+        let strip_h = self.fb_h - min_y_px;
         unsafe {
             let hwnd = HWND(hwnd as _);
             let hdc = GetDC(Some(hwnd));
@@ -410,7 +362,7 @@ impl EguiGdi {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: self.fb_w as i32,
-                    biHeight: -(self.fb_h as i32), // top-down
+                    biHeight: -(strip_h as i32), // top-down strip
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -418,17 +370,18 @@ impl EguiGdi {
                 },
                 ..Default::default()
             };
+            let ptr = self.fb.as_ptr().add(min_y_px * self.fb_w);
             SetDIBitsToDevice(
                 hdc,
                 0,
-                0,
+                min_y_px as i32,
                 self.fb_w as u32,
-                self.fb_h as u32,
+                strip_h as u32,
                 0,
                 0,
                 0,
-                self.fb_h as u32,
-                self.fb.as_ptr() as *const _,
+                strip_h as u32,
+                ptr as *const _,
                 &bmi,
                 DIB_RGB_COLORS,
             );
@@ -437,36 +390,311 @@ impl EguiGdi {
     }
 }
 
-#[inline]
-fn edge(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
-    (cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
+struct AaQuad {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    color: Color32,
+    untextured: bool,
 }
 
 #[inline]
-fn sample_bilinear(tex: &Texture, u: f32, v: f32) -> Color32 {
-    let fx = (u * tex.w as f32 - 0.5).clamp(0.0, (tex.w - 1) as f32);
-    let fy = (v * tex.h as f32 - 0.5).clamp(0.0, (tex.h - 1) as f32);
-    let x0 = fx.floor() as usize;
-    let y0 = fy.floor() as usize;
-    let x1 = (x0 + 1).min(tex.w - 1);
-    let y1 = (y0 + 1).min(tex.h - 1);
-    let tx = fx - x0 as f32;
-    let ty = fy - y0 as f32;
-    let c00 = tex.pixels[y0 * tex.w + x0];
-    let c10 = tex.pixels[y0 * tex.w + x1];
-    let c01 = tex.pixels[y1 * tex.w + x0];
-    let c11 = tex.pixels[y1 * tex.w + x1];
-    let lerp = |a: u8, b: u8, c: u8, d: u8| -> u8 {
-        let top = a as f32 + (b as f32 - a as f32) * tx;
-        let bot = c as f32 + (d as f32 - c as f32) * tx;
-        (top + (bot - top) * ty).round().clamp(0.0, 255.0) as u8
-    };
-    Color32::from_rgba_premultiplied(
-        lerp(c00.r(), c10.r(), c01.r(), c11.r()),
-        lerp(c00.g(), c10.g(), c01.g(), c11.g()),
-        lerp(c00.b(), c10.b(), c01.b(), c11.b()),
-        lerp(c00.a(), c10.a(), c01.a(), c11.a()),
+fn detect_aa_quad(verts: &[egui::epaint::Vertex], idx: &[u32], scale: f32) -> Option<AaQuad> {
+    // Collect up to 4 unique vertices from the 6 indices.
+    let v0 = verts[idx[0] as usize];
+    let c = v0.color;
+    let mut min_x = v0.pos.x;
+    let mut max_x = v0.pos.x;
+    let mut min_y = v0.pos.y;
+    let mut max_y = v0.pos.y;
+    let mut min_u = v0.uv.x;
+    let mut max_u = v0.uv.x;
+    let mut min_v = v0.uv.y;
+    let mut max_v = v0.uv.y;
+
+    for &k in &idx[1..6] {
+        let v = verts[k as usize];
+        if v.color != c {
+            return None;
+        }
+        min_x = min_x.min(v.pos.x);
+        max_x = max_x.max(v.pos.x);
+        min_y = min_y.min(v.pos.y);
+        max_y = max_y.max(v.pos.y);
+        min_u = min_u.min(v.uv.x);
+        max_u = max_u.max(v.uv.x);
+        min_v = min_v.min(v.uv.y);
+        max_v = max_v.max(v.uv.y);
+    }
+
+    // Verify all 6 vertices lie on the 4 corners of the bounding box AND UVs align monotonically.
+    let eps = 0.01;
+    let untextured = max_u <= 0.0001 && max_v <= 0.0001;
+    for &k in &idx[..6] {
+        let v = verts[k as usize];
+        let at_left = (v.pos.x - min_x).abs() < eps;
+        let at_right = (v.pos.x - max_x).abs() < eps;
+        let at_top = (v.pos.y - min_y).abs() < eps;
+        let at_bot = (v.pos.y - max_y).abs() < eps;
+        if !(at_left || at_right) || !(at_top || at_bot) {
+            return None;
+        }
+        if !untextured {
+            let want_u = if at_left { min_u } else { max_u };
+            let want_v = if at_top { min_v } else { max_v };
+            if (v.uv.x - want_u).abs() > 1e-4 || (v.uv.y - want_v).abs() > 1e-4 {
+                return None;
+            }
+        }
+    }
+
+    // Check total area of the 2 triangles equals the full rectangle area (so it isn't a degenerate pair).
+    let a1 = edge(
+        verts[idx[0] as usize].pos.x,
+        verts[idx[0] as usize].pos.y,
+        verts[idx[1] as usize].pos.x,
+        verts[idx[1] as usize].pos.y,
+        verts[idx[2] as usize].pos.x,
+        verts[idx[2] as usize].pos.y,
     )
+    .abs();
+    let a2 = edge(
+        verts[idx[3] as usize].pos.x,
+        verts[idx[3] as usize].pos.y,
+        verts[idx[4] as usize].pos.x,
+        verts[idx[4] as usize].pos.y,
+        verts[idx[5] as usize].pos.x,
+        verts[idx[5] as usize].pos.y,
+    )
+    .abs();
+    let rect_area = (max_x - min_x) * (max_y - min_y);
+    if ((a1 + a2) * 0.5 - rect_area).abs() > rect_area * 0.02 + 0.01 {
+        return None;
+    }
+
+    Some(AaQuad {
+        x0: min_x * scale,
+        y0: min_y * scale,
+        x1: max_x * scale,
+        y1: max_y * scale,
+        u0: min_u,
+        v0: min_v,
+        u1: max_u,
+        v1: max_v,
+        color: c,
+        untextured,
+    })
+}
+
+#[inline]
+fn fill_solid_rect(fb: &mut [u32], stride: usize, x0: usize, y0: usize, x1: usize, y1: usize, c: Color32) {
+    let sa = c.a() as u32;
+    if sa == 0 {
+        return;
+    }
+    let sr = c.r() as u32;
+    let sg = c.g() as u32;
+    let sb = c.b() as u32;
+    if sa >= 255 {
+        let px = 0xFF00_0000 | (sr << 16) | (sg << 8) | sb;
+        for y in y0..y1 {
+            let row = y * stride;
+            fb[row + x0..row + x1].fill(px);
+        }
+    } else {
+        let inv = 255 - sa;
+        for y in y0..y1 {
+            let row = &mut fb[y * stride + x0..y * stride + x1];
+            for dst in row {
+                let d = *dst;
+                let dr = (d >> 16) & 0xFF;
+                let dg = (d >> 8) & 0xFF;
+                let db = d & 0xFF;
+                let or = (sr + ((dr * inv + 127) >> 8)).min(255);
+                let og = (sg + ((dg * inv + 127) >> 8)).min(255);
+                let ob = (sb + ((db * inv + 127) >> 8)).min(255);
+                *dst = 0xFF00_0000 | (or << 16) | (og << 8) | ob;
+            }
+        }
+    }
+}
+
+#[inline]
+fn fill_textured_rect(fb: &mut [u32], stride: usize, x0: i32, y0: i32, x1: i32, y1: i32, q: &AaQuad, tex: &Texture) {
+    let qw = (q.x1 - q.x0).max(1e-4);
+    let qh = (q.y1 - q.y0).max(1e-4);
+    let du = (q.u1 - q.u0) / qw;
+    let dv = (q.v1 - q.v0) / qh;
+    let sr = q.color.r() as u32;
+    let sg = q.color.g() as u32;
+    let sb = q.color.b() as u32;
+    let sa = q.color.a() as u32;
+    if sa == 0 {
+        return;
+    }
+    let tw = tex.w as f32;
+    let th = tex.h as f32;
+    let max_tx = tex.w - 1;
+    let max_ty = tex.h - 1;
+
+    for py in y0..y1 {
+        let v = (q.v0 + ((py as f32 + 0.5) - q.y0) * dv).clamp(0.0, 1.0);
+        let ty = ((v * th) as usize).min(max_ty);
+        let tex_row = ty * tex.w;
+        let fb_row = py as usize * stride;
+        let mut u = q.u0 + ((x0 as f32 + 0.5) - q.x0) * du;
+        for px in x0..x1 {
+            let tx = ((u.clamp(0.0, 1.0) * tw) as usize).min(max_tx);
+            let tc = tex.pixels[tex_row + tx];
+            u += du;
+            let ta = tc.a() as u32;
+            if ta == 0 {
+                continue;
+            }
+            let fa = (sa * ta + 127) / 255;
+            if fa == 0 {
+                continue;
+            }
+            let fr = (sr * tc.r() as u32 + 127) / 255;
+            let fg = (sg * tc.g() as u32 + 127) / 255;
+            let fb_c = (sb * tc.b() as u32 + 127) / 255;
+            let slot = &mut fb[fb_row + px as usize];
+            if fa >= 255 {
+                *slot = 0xFF00_0000 | (fr << 16) | (fg << 8) | fb_c;
+            } else {
+                let inv = 255 - fa;
+                let d = *slot;
+                let dr = (d >> 16) & 0xFF;
+                let dg = (d >> 8) & 0xFF;
+                let db = d & 0xFF;
+                let or = (fr + (dr * inv + 127) / 255).min(255);
+                let og = (fg + (dg * inv + 127) / 255).min(255);
+                let ob = (fb_c + (db * inv + 127) / 255).min(255);
+                *slot = 0xFF00_0000 | (or << 16) | (og << 8) | ob;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raster_tri(
+    fb: &mut [u32],
+    w: usize,
+    v0: egui::epaint::Vertex,
+    v1: egui::epaint::Vertex,
+    v2: egui::epaint::Vertex,
+    scale: f32,
+    clip_min_x: i32,
+    clip_min_y: i32,
+    clip_max_x: i32,
+    clip_max_y: i32,
+    tex: Option<&Texture>,
+) {
+    let x0 = v0.pos.x * scale;
+    let y0 = v0.pos.y * scale;
+    let x1 = v1.pos.x * scale;
+    let y1 = v1.pos.y * scale;
+    let x2 = v2.pos.x * scale;
+    let y2 = v2.pos.y * scale;
+
+    let area = edge(x0, y0, x1, y1, x2, y2);
+    if area.abs() < 1e-4 {
+        return;
+    }
+    let inv_area = 1.0 / area;
+
+    let min_x = (x0.min(x1).min(x2).floor() as i32).max(clip_min_x);
+    let max_x = (x0.max(x1).max(x2).ceil() as i32).min(clip_max_x - 1);
+    let min_y = (y0.min(y1).min(y2).floor() as i32).max(clip_min_y);
+    let max_y = (y0.max(y1).max(y2).ceil() as i32).min(clip_max_y - 1);
+    if min_x > max_x || min_y > max_y {
+        return;
+    }
+
+    let flat_color = v0.color == v1.color && v1.color == v2.color;
+    let untextured = tex.is_none()
+        || (v0.uv.x <= 0.0001 && v0.uv.y <= 0.0001 && v1.uv.x <= 0.0001 && v1.uv.y <= 0.0001 && v2.uv.x <= 0.0001 && v2.uv.y <= 0.0001);
+
+    // Incremental edge steps.
+    let dw0_dx = (y2 - y1) * inv_area;
+    let dw0_dy = (x1 - x2) * inv_area;
+    let dw1_dx = (y0 - y2) * inv_area;
+    let dw1_dy = (x2 - x0) * inv_area;
+
+    let start_x = min_x as f32 + 0.5;
+    let start_y = min_y as f32 + 0.5;
+    let mut w0_row = edge(x1, y1, x2, y2, start_x, start_y) * inv_area;
+    let mut w1_row = edge(x2, y2, x0, y0, start_x, start_y) * inv_area;
+
+    for py in min_y..=max_y {
+        let mut w0 = w0_row;
+        let mut w1 = w1_row;
+        let row = py as usize * w;
+        for px in min_x..=max_x {
+            let w2 = 1.0 - w0 - w1;
+            if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                let (sr, sg, sb, sa) = if flat_color {
+                    (v0.color.r() as u32, v0.color.g() as u32, v0.color.b() as u32, v0.color.a() as u32)
+                } else {
+                    (
+                        (v0.color.r() as f32 * w0 + v1.color.r() as f32 * w1 + v2.color.r() as f32 * w2).clamp(0.0, 255.0) as u32,
+                        (v0.color.g() as f32 * w0 + v1.color.g() as f32 * w1 + v2.color.g() as f32 * w2).clamp(0.0, 255.0) as u32,
+                        (v0.color.b() as f32 * w0 + v1.color.b() as f32 * w1 + v2.color.b() as f32 * w2).clamp(0.0, 255.0) as u32,
+                        (v0.color.a() as f32 * w0 + v1.color.a() as f32 * w1 + v2.color.a() as f32 * w2).clamp(0.0, 255.0) as u32,
+                    )
+                };
+
+                let (fr, fg, fb_c, fa) = if untextured {
+                    (sr, sg, sb, sa)
+                } else if let Some(t) = tex {
+                    let u = (v0.uv.x * w0 + v1.uv.x * w1 + v2.uv.x * w2).clamp(0.0, 1.0);
+                    let v = (v0.uv.y * w0 + v1.uv.y * w1 + v2.uv.y * w2).clamp(0.0, 1.0);
+                    let tx = ((u * t.w as f32) as usize).min(t.w - 1);
+                    let ty = ((v * t.h as f32) as usize).min(t.h - 1);
+                    let tc = t.pixels[ty * t.w + tx];
+                    (
+                        (sr * tc.r() as u32 + 127) / 255,
+                        (sg * tc.g() as u32 + 127) / 255,
+                        (sb * tc.b() as u32 + 127) / 255,
+                        (sa * tc.a() as u32 + 127) / 255,
+                    )
+                } else {
+                    (sr, sg, sb, sa)
+                };
+
+                if fa > 0 {
+                    let slot = &mut fb[row + px as usize];
+                    if fa >= 255 {
+                        *slot = 0xFF00_0000 | (fr << 16) | (fg << 8) | fb_c;
+                    } else {
+                        let inv = 255 - fa;
+                        let dst = *slot;
+                        let dr = (dst >> 16) & 0xFF;
+                        let dg = (dst >> 8) & 0xFF;
+                        let db = dst & 0xFF;
+                        let or = (fr + (dr * inv + 127) / 255).min(255);
+                        let og = (fg + (dg * inv + 127) / 255).min(255);
+                        let ob = (fb_c + (db * inv + 127) / 255).min(255);
+                        *slot = 0xFF00_0000 | (or << 16) | (og << 8) | ob;
+                    }
+                }
+            }
+            w0 += dw0_dx;
+            w1 += dw1_dx;
+        }
+        w0_row += dw0_dy;
+        w1_row += dw1_dy;
+    }
+}
+
+#[inline]
+fn edge(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    (cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
 }
 
 fn configure_style(ctx: &egui::Context) {

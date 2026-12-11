@@ -272,7 +272,7 @@ fn tick(hwnd: HWND, force: bool) {
         return;
     }
     if !st.timer_on {
-        unsafe { SetTimer(Some(hwnd), TIMER_ID, 33, None); }
+        unsafe { SetTimer(Some(hwnd), TIMER_ID, 16, None); }
         st.timer_on = true;
     }
     if pip_raw == 0 {
@@ -305,7 +305,7 @@ fn tick(hwnd: HWND, force: bool) {
     // immediately sees the buttons and state feedback even without hovering.
     let changed = flags ^ st.prev_flags;
     if changed & (FLAG_OPEN | FLAG_LIKED | FLAG_SAVED) != 0 {
-        st.peek_ticks = 45; // ~1.5 s at 33 ms/tick
+        st.peek_ticks = 90; // ~1.5 s at 16 ms/tick
     }
     st.prev_flags = flags;
 
@@ -319,11 +319,11 @@ fn tick(hwnd: HWND, force: bool) {
             st.peek_ticks -= 1;
         }
         st.leave_ticks = 0;
-        st.alpha = (st.alpha + 0.34).min(1.0);
+        st.alpha = (st.alpha + 0.18).min(1.0);
     } else {
         st.leave_ticks = st.leave_ticks.saturating_add(1);
-        if st.leave_ticks > 8 {
-            st.alpha = (st.alpha - 0.22).max(0.0);
+        if st.leave_ticks > 16 {
+            st.alpha = (st.alpha - 0.12).max(0.0);
         }
     }
 

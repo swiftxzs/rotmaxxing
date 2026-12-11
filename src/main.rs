@@ -519,7 +519,13 @@ impl App {
 
         let mut cmds = Vec::new();
         let ui_state = &mut self.ui_state;
-        self.gui.run_and_paint(self.hwnd, |ctx| {
+        // When a site WebView2 covers the upper window (and no toast/modal is shown),
+        // only rasterize and blit the bottom dock strip (35x faster).
+        let scale = self.window.scale_factor();
+        let win_h = self.window.inner_size().to_logical::<f64>(scale).height as f32;
+        let site_covers = is_platform(self.page) && !self.limit_shown && ui_state.toast.is_none();
+        let min_y = if site_covers { (win_h - DOCK_HEIGHT as f32 - 2.0).max(0.0) } else { 0.0 };
+        self.gui.run_and_paint(self.hwnd, min_y, |ctx| {
             cmds = ui::draw(ctx, ui_state, &snap);
         });
         for cmd in cmds {

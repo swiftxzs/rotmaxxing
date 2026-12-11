@@ -617,11 +617,11 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     // the screen); a timer when the page is hidden or nothing changes.
     const schedule = (wait) => {
       if (!wait && !document.hidden) raf = requestAnimationFrame(frame);
-      else timer = setTimeout(frame, wait || 33);
+      else timer = setTimeout(frame, wait || 16);
     };
     v.__rdKick = () => { settled = false; cancelAnimationFrame(raf); clearTimeout(timer); frame(); };
     frame();
-    v.srcObject = canvas.captureStream(30);
+    v.srcObject = canvas.captureStream(60);
     // The window's play/pause button controls the post's sound.
     let sound = null;
     v.addEventListener('pause', () => { if (!document.pictureInPictureElement) return; sound = postSound(); if (sound) sound.pause(); });

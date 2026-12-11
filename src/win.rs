@@ -313,6 +313,12 @@ pub fn pip_settled() {
         }
         let omega = 2.0 * std::f64::consts::PI / 0.3;
         let start = std::time::Instant::now();
+        // Sync each spring step to DWM VSync (60/120/144 Hz) instead of Windows'
+        // 15.6 ms default sleep timer, eliminating resize stutter.
+        #[link(name = "dwmapi")]
+        unsafe extern "system" {
+            fn DwmFlush() -> i32;
+        }
         loop {
             if stop() {
                 return;
@@ -321,7 +327,6 @@ pub fn pip_settled() {
             let e = if t >= 0.4 { 1.0 } else { 1.0 - (1.0 + omega * t) * (-omega * t).exp() };
             let lerp = |a: f64, b: f64| a + (b - a) * e;
             let (x, y, cw, ch) = (lerp(from.0, to.0), lerp(from.1, to.1), lerp(from.2, to.2), lerp(from.3, to.3));
-            // Synchronous: each step is done before the next, like a user's resize.
             let _ = unsafe {
                 SetWindowPos(hwnd, None, x.round() as i32, y.round() as i32, cw.round() as i32, ch.round() as i32,
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
@@ -329,7 +334,9 @@ pub fn pip_settled() {
             if e >= 1.0 {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(8));
+            if unsafe { DwmFlush() } != 0 {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
         }
     });
 }
