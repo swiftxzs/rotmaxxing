@@ -35,6 +35,13 @@ const PAUSE_JS: &str = r#"document.querySelectorAll("video,audio").forEach(m=>{t
 
 const PIP_JS: &str = r#"(async () => {
   if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return 'exit'; }
+  // TikTok photo posts have no video: they get their own picture-in-picture window.
+  if (location.hostname.endsWith('tiktok.com') && window.__rdPhotoPip) {
+    const onScreen = (el) => { const r = el.getBoundingClientRect();
+      return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); };
+    const area = (sel) => Math.max(0, ...[...document.querySelectorAll(sel)].map(onScreen));
+    if (area('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]') > area('video')) return await window.__rdPhotoPip();
+  }
   const vis = (v) => { const r = v.getBoundingClientRect();
     return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); };
   const v = [...document.querySelectorAll('video')].filter(v => v.readyState > 0).sort((a, b) => vis(b) - vis(a))[0];
@@ -862,6 +869,7 @@ impl App {
 }
 
 fn main() {
+    win::set_process_app_id();
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
@@ -887,6 +895,7 @@ fn main() {
     wb = wb.with_maximized(w["maximized"].as_bool().unwrap_or(false));
     let window = wb.build(&event_loop).expect("window");
     let hwnd = window.hwnd();
+    win::set_window_app_id(windows::Win32::Foundation::HWND(hwnd as _));
 
     // Fixed for the whole session: every view in one WebView2 environment must
     // be created with the same flags.

@@ -84,7 +84,8 @@ which does the same for YouTube.
 - Both apps one click apart in a slim bottom bar, so the sites get almost the whole window,
   each with its own sign-in kept on your computer
 - Picture in picture for any video, with next and previous buttons to skip to another post
-  without leaving it. The floating window carries the RotMaxxing icon
+  without leaving it. Works on TikTok photo posts too: the floating window shows the photo
+  the slideshow is on. It carries the RotMaxxing icon and shares the app's taskbar button
 - Full screen, zoom, back and forward
 - A search bar that takes searches, `@usernames` or links
 - Links to other websites open in your normal browser

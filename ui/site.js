@@ -460,7 +460,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   function followInPip() {
     setTimeout(() => {
       const current = document.pictureInPictureElement;
-      if (!current) return;
+      if (!current || current.__rdMirror) return; // the photo mirror follows the page by itself
       const vis = (v) => { const r = box(v);
         return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); };
       const v = [...document.querySelectorAll('video')].filter((x) => x.readyState > 0).sort((a, b) => vis(b) - vis(a))[0];
@@ -472,6 +472,105 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     }, 900);
   }
   window.__rdSkip = skip;
+
+  // ---- Picture in picture for TikTok photo posts --------------------------------
+  // Photo posts have no video, so picture in picture has nothing to show. A
+  // canvas mirrors the post on screen (the photo TikTok's slideshow is showing,
+  // or a video's frames once the viewer skips on to one), and plays as a video
+  // stream in the normal picture-in-picture window, next/previous buttons included.
+  // The photos are loaded without cookies (TikTok's image servers allow it), so
+  // the canvas stays readable and can be streamed.
+  const onScreen = (el) => { const r = box(el);
+    return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); };
+  // The post mostly on screen: { photo: <img> } or { video: <video> }.
+  function currentMedia(skipEl) {
+    const photos = [...document.querySelectorAll('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]')];
+    const videos = [...document.querySelectorAll('video')].filter((v) => v.readyState > 0 && v !== skipEl);
+    const best = [...photos, ...videos].map((el) => [el, onScreen(el)]).filter(([, a]) => a > 20000).sort((a, b) => b[1] - a[1])[0];
+    if (!best) return null;
+    const el = best[0];
+    if (el.tagName === 'VIDEO') return { video: el };
+    const img = el.querySelector('.swiper-slide-active img') ||
+      [...el.querySelectorAll('img')].sort((a, b) => onScreen(b) - onScreen(a))[0];
+    return img ? { photo: img } : null;
+  }
+  // The sound of the post on screen: a photo post's music or the video itself.
+  const postSound = () => [...document.querySelectorAll('audio, video')].filter((m) => m !== mirrorVideo && !m.paused)[0] || null;
+  let mirrorVideo = null;
+  window.__rdPhotoPipMirror = null;
+  window.__rdPhotoPip = async () => {
+    if (!currentMedia()) return 'none';
+    const W = 540, H = 960;
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.__rdMirror = true;
+    v.style.cssText = 'position:fixed;left:-10px;top:-10px;width:2px;height:2px;opacity:0;pointer-events:none';
+    document.documentElement.appendChild(v);
+    mirrorVideo = v;
+    const images = new Map();
+    const loadImage = (src) => {
+      let im = images.get(src);
+      if (!im) {
+        im = new Image(); im.crossOrigin = 'anonymous'; im.src = src;
+        images.set(src, im);
+        if (images.size > 30) images.delete(images.keys().next().value);
+      }
+      return im;
+    };
+    const fit = (w, h) => { const k = Math.min(W / w, H / h); return [(W - w * k) / 2, (H - h * k) / 2, w * k, h * k]; };
+    let timer = 0, lastPhoto = null;
+    const draw = () => {
+      const m = currentMedia(v);
+      let next = 300;
+      if (m && m.video) {
+        window.__rdPhotoPipMirror = m.video;
+        if (m.video.videoWidth) {
+          ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+          ctx.drawImage(m.video, ...fit(m.video.videoWidth, m.video.videoHeight));
+        }
+        lastPhoto = null;
+        next = 33;
+      } else if (m && m.photo) {
+        window.__rdPhotoPipMirror = null;
+        const im = loadImage(largest(m.photo) || m.photo.currentSrc || m.photo.src);
+        if (im.complete && im.naturalWidth && im !== lastPhoto) {
+          ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+          ctx.drawImage(im, ...fit(im.naturalWidth, im.naturalHeight));
+          lastPhoto = im;
+        }
+      }
+      timer = setTimeout(draw, next);
+    };
+    draw();
+    v.srcObject = canvas.captureStream(30);
+    // The window's play/pause button controls the post's sound.
+    let sound = null;
+    v.addEventListener('pause', () => { if (!document.pictureInPictureElement) return; sound = postSound(); if (sound) sound.pause(); });
+    v.addEventListener('play', () => { if (sound) sound.play().catch(() => {}); sound = null; });
+    v.addEventListener('leavepictureinpicture', () => {
+      clearTimeout(timer);
+      v.srcObject.getTracks().forEach((t) => t.stop());
+      v.remove();
+      mirrorVideo = null;
+      window.__rdPhotoPipMirror = null;
+    }, { once: true });
+    await v.play();
+    await v.requestPictureInPicture();
+    return 'ok';
+  };
+  // TikTok's player takes picture in picture over for each video it plays. When
+  // the post on screen turns into a photo post, it goes back to the photo mirror
+  // (a page may switch what an open picture-in-picture window shows).
+  if (site === 'tiktok') {
+    setInterval(() => {
+      const p = document.pictureInPictureElement;
+      if (!p || p.__rdMirror) return;
+      const m = currentMedia();
+      if (m && m.photo) window.__rdPhotoPip().catch(() => {});
+    }, 700);
+  }
   // The sites set their own media handlers as videos change, so ours are put
   // back whenever a video starts while picture in picture is open.
   function bindPipButtons() {
@@ -489,7 +588,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   // Only the video being watched (playing, mostly on screen, or in picture in
   // picture) counts. Off by default; switched on in Settings.
   const watched = (v) => {
-    if (v === document.pictureInPictureElement) return true;
+    if (v === document.pictureInPictureElement || v === window.__rdPhotoPipMirror) return true;
     if (v.paused || document.hidden) return false;
     const r = box(v);
     const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));

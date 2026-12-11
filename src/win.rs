@@ -216,6 +216,32 @@ unsafe extern "system" fn on_browser_window_shown(
                 SendMessageW(hwnd, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(h as isize)));
             }
         }
+        // Same taskbar button as the main window.
+        set_window_app_id(hwnd);
+    }
+}
+
+/// The app's ID for the taskbar: the main window, the browser's own windows
+/// (picture in picture) and the installer's shortcuts all carry it, so Windows
+/// shows them as one app with one taskbar button.
+pub const APP_ID: &str = "RotMaxxing.App";
+
+/// Called first thing in main, before any window exists.
+pub fn set_process_app_id() {
+    unsafe {
+        let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP_ID));
+    }
+}
+
+pub fn set_window_app_id(hwnd: HWND) {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    unsafe {
+        if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) {
+            let _ = store.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(APP_ID));
+            let _ = store.Commit();
+        }
     }
 }
 

@@ -58,7 +58,10 @@
       <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
         <Shortcut Id="StartMenuLink" Name="RotMaxxing"
                   Description="TikTok and Instagram in one light window"
-                  Target="[#RotMaxxingExe]" WorkingDirectory="INSTALLFOLDER" />
+                  Target="[#RotMaxxingExe]" WorkingDirectory="INSTALLFOLDER">
+          <!-- Same app ID as the running app, so it and its taskbar button match. -->
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="RotMaxxing.App" />
+        </Shortcut>
         <RegistryValue Root="HKCU" Key="Software\RotMaxxing" Name="StartMenuShortcut"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -66,7 +69,10 @@
       <Component Id="DesktopShortcut" Directory="DesktopFolder">
         <Shortcut Id="DesktopLink" Name="RotMaxxing"
                   Description="TikTok and Instagram in one light window"
-                  Target="[#RotMaxxingExe]" WorkingDirectory="INSTALLFOLDER" />
+                  Target="[#RotMaxxingExe]" WorkingDirectory="INSTALLFOLDER">
+          <!-- Same app ID as the running app, so it and its taskbar button match. -->
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="RotMaxxing.App" />
+        </Shortcut>
         <RegistryValue Root="HKCU" Key="Software\RotMaxxing" Name="DesktopShortcut"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
