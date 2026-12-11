@@ -22,6 +22,7 @@ pub fn defaults() -> Value {
         "sleepHidden": true,
         "unloadHidden": false,
         "lowMemory": true,
+        "checkUpdates": true,
         "closeHiddenAfter": 10,
         "dailyLimitMinutes": 0,
         "downloadDir": "",

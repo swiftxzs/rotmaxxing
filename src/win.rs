@@ -143,6 +143,12 @@ pub fn pick_folder(owner: isize, start: &str) -> Option<String> {
     }
 }
 
+/// A yes/no question (no warning sign).
+pub fn ask(owner: isize, title: &str, text: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO};
+    unsafe { MessageBoxW(Some(HWND(owner as _)), &HSTRING::from(text), &HSTRING::from(title), MB_YESNO | MB_ICONQUESTION) == IDYES }
+}
+
 pub fn confirm(owner: isize, title: &str, text: &str) -> bool {
     unsafe {
         MessageBoxW(Some(HWND(owner as _)), &HSTRING::from(text), &HSTRING::from(title), MB_OKCANCEL | MB_ICONWARNING) == IDOK

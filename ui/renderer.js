@@ -288,10 +288,41 @@ rotmaxxing.onLimit(({ minutes }) => {
 $('#limit-snooze').addEventListener('click', () => { $('#limit').hidden = true; rotmaxxing.snoozeLimit(5); });
 $('#limit-close').addEventListener('click', () => { $('#limit').hidden = true; rotmaxxing.closeForToday(); });
 
+// ---- Updates ----------------------------------------------------------------
+
+function showUpdate(u) {
+  const b = $('#btn-update');
+  b.textContent = `Update to ${u.version}`;
+  b.hidden = false;
+  $('#set-update-status').textContent = `Version ${u.version} is available`;
+}
+rotmaxxing.onUpdate(showUpdate);
+async function installUpdate() {
+  const b = $('#btn-update');
+  b.disabled = true;
+  const r = await rotmaxxing.installUpdate();
+  if (!r.ok && !r.cancelled) toast(`Couldn't update: ${r.error}`);
+  if (r.ok && !r.opened) toast('Installing the update. RotMaxxing will open again in a moment.');
+  b.disabled = false;
+}
+$('#btn-update').addEventListener('click', installUpdate);
+$('#set-check-update').addEventListener('click', async () => {
+  const btn = $('#set-check-update');
+  btn.disabled = true;
+  $('#set-update-status').textContent = 'Checking…';
+  const r = await rotmaxxing.checkUpdate();
+  btn.disabled = false;
+  if (!r.ok) $('#set-update-status').textContent = `Couldn't check: ${r.error}`;
+  else if (!r.update) $('#set-update-status').textContent = "You're on the latest version";
+  else { showUpdate(r.update); installUpdate(); }
+});
+
 // ---- Start ------------------------------------------------------------------
 
 let defaultDir = '';
 rotmaxxing.init().then((init) => {
+  $('#set-version').textContent = init.version;
+  if (init.update) showUpdate(init.update);
   settings = init.settings;
   downloads = init.downloads;
   defaultDir = init.downloadDir;

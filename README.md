@@ -51,6 +51,11 @@
   animated: the window reshapes to the next post (portrait, square, landscape) on a spring curve
   and the pictures cross-fade. The window keeps the size you gave it and stays in its corner.
   Photo posts work too: the window follows the slideshow.
+- **Updates.** The app checks GitHub for new releases when it starts and every six hours. When
+  one is out, an Update button appears in the bottom bar: it downloads the installer, checks it
+  against GitHub's checksum, installs it and reopens the app. Turn it off or check by hand in Settings.
+- **Instagram with sound.** Reels and videos start with sound on. Mute one yourself and the app
+  leaves sound off until you restart it.
 - **Auto next** (off until you turn it on in Settings). When a video or reel ends, the feed moves
   on to the next post, in the window or in picture in picture.
 - **Search bar** for searches, `@usernames` or pasted links, plus a *For you / Following* switch to

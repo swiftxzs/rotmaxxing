@@ -750,6 +750,42 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   }, true);
   document.addEventListener('playing', () => { if (document.pictureInPictureElement) bindPipButtons(); }, true);
 
+  // ---- Instagram sound -----------------------------------------------------------
+  // Instagram starts every reel and video muted. Turn its own sound switch on
+  // when a video starts, unless the user muted it themselves (kept for the session).
+  if (site === 'instagram') {
+    const MUTE_KEY = 'rotmaxxing.igMuted';
+    // The switch sits beside the video, a few levels up: the nearest ancestor holding one, and no other video.
+    const SOUND = 'svg[aria-label="Audio is muted"], svg[aria-label="Audio is playing"]';
+    const switchOf = (v) => {
+      for (let a = v.parentElement, i = 0; a && i < 14; a = a.parentElement, i++) {
+        const svg = a.querySelector(SOUND);
+        if (svg) return a.querySelectorAll('video').length === 1 ? svg.closest('[role="button"], button') : null;
+      }
+      return null;
+    };
+    document.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
+      const sw = e.target.closest?.('[role="button"], button');
+      if (!sw || !sw.querySelector(SOUND)) return;
+      // Instagram flips the icon after the click; read it once it has.
+      setTimeout(() => {
+        const muted = !!sw.querySelector('svg[aria-label="Audio is muted"]');
+        try { if (muted) sessionStorage.setItem(MUTE_KEY, '1'); else sessionStorage.removeItem(MUTE_KEY); } catch (err) { /* private */ }
+      }, 0);
+    }, true);
+    const unmute = (v) => {
+      if (!(v instanceof HTMLVideoElement) || v.__rdMirror || !v.muted) return;
+      try { if (sessionStorage.getItem(MUTE_KEY)) return; } catch (err) { /* private */ }
+      const sw = switchOf(v);
+      if (!sw || !sw.querySelector('svg[aria-label="Audio is muted"]')) return;
+      sw.click();
+      // Without a click from the user Instagram pauses the video as it unmutes; carry on playing.
+      for (const wait of [150, 500, 1000, 1600]) setTimeout(() => { if (v.paused && v.isConnected && !v.ended) v.play().catch(() => {}); }, wait);
+    };
+    document.addEventListener('playing', (e) => setTimeout(() => unmute(e.target), 120), true);
+  }
+
   // ---- In-page navigation (both sites are single-page apps) -------------------
   let lastUrl = '';
   const reportUrl = () => { if (location.href !== lastUrl) { lastUrl = location.href; post({ t: 'url', u: lastUrl }); } };

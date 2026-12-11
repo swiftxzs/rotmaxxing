@@ -82,6 +82,12 @@
             <div class="progress" id="ytdlp-progress" hidden><i></i></div>
           </div>
 
+          <h2>Updates</h2>
+          <div class="card">
+            <div class="set"><span>RotMaxxing <b id="set-version"></b><small id="set-update-status">Checks GitHub for new releases</small></span><button class="btn ghost" id="set-check-update">Check for updates</button></div>
+            <label class="set"><span>Check for updates automatically<small>When you start the app and every six hours. Nothing installs without asking.</small></span><input type="checkbox" data-setting="checkUpdates"></label>
+          </div>
+
           <h2>Accounts</h2>
           <div class="card">
             <div class="set"><span>TikTok<small>Sign in on the TikTok page. Your session stays on this computer.</small></span><button class="btn danger" data-signout="tiktok">Sign out</button></div>
@@ -126,6 +132,7 @@
       <span class="shield" id="shield" title="Ads, trackers and sponsored posts blocked this session"><span class="ico small" data-icon="shield"></span><span id="blocked">0</span></span>
       <span class="dock-text" id="status-dl"></span>
       <span class="dock-text" id="status-usage"></span>
+      <button class="update-pill" id="btn-update" title="Install the new version" hidden></button>
       <span class="sep"></span>
       <button class="side" data-page="downloads" title="Downloads (Ctrl+3)"><span class="ico" data-icon="download"></span><b class="badge" id="dl-badge" hidden></b></button>
       <button class="side" data-page="settings" title="Settings (Ctrl+,)"><span class="ico" data-icon="gear"></span></button>

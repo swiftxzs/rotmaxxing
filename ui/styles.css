@@ -59,6 +59,12 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   background: var(--accent); color: #fff; font-size: 10px; line-height: 16px; text-align: center;
 }
 .dock-text { flex: none; color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.update-pill {
+  flex: none; height: 24px; padding: 0 11px; border: 0; border-radius: 12px; font-size: 12px; font-weight: 600; white-space: nowrap;
+  color: #fff; background: linear-gradient(90deg, var(--accent), var(--accent-2)); cursor: pointer;
+}
+.update-pill:hover { filter: brightness(1.12); }
+.update-pill:disabled { opacity: .6; cursor: default; }
 #status-dl { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 #status-dl:empty { display: none; }
 

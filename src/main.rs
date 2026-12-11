@@ -5,6 +5,7 @@
 mod downloads;
 mod platforms;
 mod store;
+mod update;
 mod win;
 
 use std::borrow::Cow;
@@ -84,6 +85,10 @@ enum Ev {
     Reply(u64, Value),
     MediaUrl(Option<u64>, &'static str, Option<String>),
     Suspend(&'static str),
+    /// A newer release was found (by the background check or the Settings button).
+    UpdateFound(update::Release),
+    /// Close the app (an update is about to be installed).
+    Quit,
 }
 
 #[derive(Default)]
@@ -121,6 +126,8 @@ struct App {
     snooze_until: Instant,
     next_tick: Instant,
     last_state: String,
+    update: Option<update::Release>,
+    auto_update: Arc<AtomicBool>,
 }
 
 fn serve(path: &str) -> Response<Cow<'static, [u8]>> {
@@ -540,6 +547,15 @@ impl App {
             }
             Ev::Downloads => self.dl_pending = true,
             Ev::Reply(id, v) => self.reply(id, v),
+            Ev::UpdateFound(rel) => {
+                let fresh = self.update.as_ref().map(|u| u.version != rel.version).unwrap_or(true);
+                self.emit("update", rel.to_json());
+                if fresh {
+                    self.toast(&format!("RotMaxxing {} is available. Click Update in the bar to install it.", rel.version));
+                }
+                self.update = Some(rel);
+            }
+            Ev::Quit => {}
             Ev::MediaUrl(reply, id, url) => {
                 let res = match url {
                     Some(u) => {
@@ -622,6 +638,8 @@ impl App {
                     "downloads": self.dl.items(),
                     "downloadDir": self.download_dir(),
                     "usageDays": self.usage.data["days"],
+                    "version": update::CURRENT,
+                    "update": self.update.as_ref().map(|u| u.to_json()),
                 }));
                 let start: &'static str = start_override()
                     .unwrap_or_else(|| platforms::get(&self.settings.str("startPlatform")).map(|p| p.id).unwrap_or("tiktok"));
@@ -685,6 +703,7 @@ impl App {
                 store::merge(&mut self.settings.data, arg);
                 self.settings.touch();
                 self.block_on.store(self.settings.bool("blockTrackers"), Ordering::Relaxed);
+                self.auto_update.store(self.settings.bool("checkUpdates"), Ordering::Relaxed);
                 let filters = self.settings.get("filters").clone();
                 if filters != before {
                     let js = format!("window.__rdSetFilters && window.__rdSetFilters({filters})");
@@ -703,6 +722,54 @@ impl App {
                     *self.dl_dir.lock().unwrap() = PathBuf::from(dir);
                 }
                 reply(self, json!(picked));
+            }
+            "update-check" => {
+                let Some(rid) = id else { return };
+                let px = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let v = match update::check() {
+                        Ok(Some(rel)) => {
+                            let v = json!({ "ok": true, "update": rel.to_json() });
+                            let _ = px.send_event(Ev::UpdateFound(rel));
+                            v
+                        }
+                        Ok(None) => json!({ "ok": true, "update": null }),
+                        Err(e) => json!({ "ok": false, "error": e }),
+                    };
+                    let _ = px.send_event(Ev::Reply(rid, v));
+                });
+            }
+            "update-install" => {
+                let Some(rel) = self.update.clone() else { return reply(self, json!({ "ok": false, "error": "No update found yet" })) };
+                if !update::installed_copy() {
+                    // The standalone exe: there is nothing to install over, so show the release.
+                    win::open_external(&rel.page);
+                    return reply(self, json!({ "ok": true, "opened": true }));
+                }
+                let notes: String = rel.notes.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("Download ")).take(8).collect::<Vec<_>>().join("\n");
+                let text = format!(
+                    "RotMaxxing {} is available (you have {}).\n\n{}\n\nRotMaxxing will close, install it and open again. Install now?",
+                    rel.version, update::CURRENT, notes.replace("**", "").replace("## ", "")
+                );
+                if !win::ask(self.hwnd, "Update RotMaxxing", &text) {
+                    return reply(self, json!({ "ok": false, "cancelled": true }));
+                }
+                let Some(rid) = id else { return };
+                self.toast(&format!("Downloading RotMaxxing {}…", rel.version));
+                let px = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let res = update::download(&rel).and_then(|msi| update::install_after_exit(&msi));
+                    match res {
+                        Ok(()) => {
+                            let _ = px.send_event(Ev::Reply(rid, json!({ "ok": true })));
+                            std::thread::sleep(Duration::from_millis(300));
+                            let _ = px.send_event(Ev::Quit);
+                        }
+                        Err(e) => {
+                            let _ = px.send_event(Ev::Reply(rid, json!({ "ok": false, "error": e })));
+                        }
+                    }
+                });
             }
             "ytdlp-status" | "ytdlp-fetch" => {
                 let Some(rid) = id else { return };
@@ -959,7 +1026,25 @@ fn main() {
         snooze_until: Instant::now(),
         next_tick: Instant::now() + Duration::from_secs(5),
         last_state: String::new(),
+        update: None,
+        auto_update: Arc::new(AtomicBool::new(true)),
     };
+    app.auto_update.store(app.settings.bool("checkUpdates"), Ordering::Relaxed);
+    // Look for a new release shortly after starting, then every six hours.
+    {
+        let (px, on) = (app.proxy.clone(), app.auto_update.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(8));
+            loop {
+                if on.load(Ordering::Relaxed) {
+                    if let Ok(Some(rel)) = update::check() {
+                        let _ = px.send_event(Ev::UpdateFound(rel));
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(6 * 3600));
+            }
+        });
+    }
 
     event_loop.run(move |event, _, control_flow| {
         match event {
@@ -979,6 +1064,11 @@ fn main() {
                 WindowEvent::Moved(_) => app.remember_window(),
                 _ => {}
             },
+            Event::UserEvent(Ev::Quit) => {
+                app.save_all();
+                app.sites.clear();
+                *control_flow = ControlFlow::Exit;
+            }
             Event::UserEvent(ev) => app.handle(ev),
             Event::MainEventsCleared => app.flush_downloads(),
             _ => {}

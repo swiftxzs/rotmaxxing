@@ -44,6 +44,8 @@
     ytdlpStatus: () => invoke('ytdlp-status'),
     ytdlpFetch: () => invoke('ytdlp-fetch'),
     signOut: (id) => invoke('sign-out', id),
+    checkUpdate: () => invoke('update-check'),
+    installUpdate: () => invoke('update-install'),
     snoozeLimit: (min) => send('limit-snooze', min),
     closeForToday: () => send('limit-close'),
 
@@ -53,6 +55,7 @@
     onLimit: on('limit-reached'),
     onFocusAddress: on('focus-address'),
     onYtdlpProgress: on('ytdlp-progress'),
+    onUpdate: on('update'),
   };
 
   // App shortcuts while the app's own UI has focus.
