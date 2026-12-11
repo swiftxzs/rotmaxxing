@@ -542,7 +542,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     const snapshot = () => { prev.width = W; prev.height = H; prev.getContext('2d').drawImage(canvas, 0, 0); hasPrev = true; };
 
     let target = [W, H], morph = null, src = null, fadeFrom = hasPrev ? performance.now() : -1e9, settled = false;
-    let raf = 0, timer = 0, stopped = false;
+    let raf = 0, timer = 0, stopped = false, shownShape = [W, H], sentShape = [W, H];
     // Fills the frame, cropping what doesn't fit: while the shape changes the
     // picture reshapes with the window instead of showing bars. Once settled the
     // frame has the picture's own shape, so nothing is cropped.
@@ -579,6 +579,14 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
         if (nw !== W || nh !== H) { W = canvas.width = nw; H = canvas.height = nh; ctx.imageSmoothingQuality = 'high'; }
         if (e >= 1) morph = null;
       }
+      // The app gives the window the shape of the frame the browser is showing
+      // (the one before this), at the user's size, so the window and the picture
+      // change together instead of the browser stretching the window.
+      if (sentShape[0] !== shownShape[0] || sentShape[1] !== shownShape[1]) {
+        post({ t: 'pipshape', w: shownShape[0], h: shownShape[1] });
+        sentShape = shownShape;
+      }
+      shownShape = [W, H];
       const fade = spring(now - fadeFrom);
       const moving = !!morph || fade < 1;
       const live = src && src.tagName === 'VIDEO';

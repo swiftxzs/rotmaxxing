@@ -190,6 +190,156 @@ pub fn brand_browser_windows(browser_pid: u32) {
         ICON_SMALL.store(load(SM_CXSMICON), Ordering::Relaxed);
         // Out of context: the callback runs on this (the UI) thread's message loop.
         let _ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_browser_window_shown), browser_pid, 0, WINEVENT_OUTOFCONTEXT);
+        // Picture in picture: keep its size steady when the video's shape changes.
+        use windows::Win32::UI::WindowsAndMessaging::{EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART};
+        let _ = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, None, Some(on_pip_moved), browser_pid, 0, WINEVENT_OUTOFCONTEXT);
+        let _ = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_pip_moved), browser_pid, 0, WINEVENT_OUTOFCONTEXT);
+    }
+}
+
+/// The picture-in-picture window being watched: the size the user wants (its
+/// area, as it opened or as the user last resized it), the screen corner it is
+/// pinned to, and whether the user is moving or resizing it now.
+struct PipSize {
+    hwnd: isize,
+    area: f64,
+    right: bool,
+    bottom: bool,
+    corner: (i32, i32),
+    sizing: bool,
+    /// When the window was first seen (event time, ms): while it opens the
+    /// browser sizes it in several steps, and the last of them is what's kept.
+    since: u32,
+}
+static PIP: std::sync::Mutex<PipSize> =
+    std::sync::Mutex::new(PipSize { hwnd: 0, area: 0.0, right: false, bottom: false, corner: (0, 0), sizing: false, since: 0 });
+/// When the page last sent a frame's shape (ms since the app started): while
+/// the shape animates, the window is placed from those frames.
+static PIP_SHAPE_AT: AtomicU64 = AtomicU64::new(0);
+fn app_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// Where the window goes for a video of this shape: the user's area (never
+/// narrower than the browser allows), pinned to its corner.
+fn pip_target(p: &PipSize, hwnd: HWND, aspect: f64) -> (i32, i32, i32, i32) {
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as f64;
+    let min_w = (240.0 * dpi / 96.0).ceil();
+    let tw = (p.area * aspect).sqrt().max(min_w);
+    let th = tw / aspect;
+    let (tw, th) = (tw.round() as i32, th.round() as i32);
+    let x = if p.right { p.corner.0 - tw } else { p.corner.0 };
+    let y = if p.bottom { p.corner.1 - th } else { p.corner.1 };
+    (x, y, tw, th)
+}
+
+fn pip_place(hwnd: HWND, (x, y, w, h): (i32, i32, i32, i32)) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+    };
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+    let _ = unsafe { SetWindowPos(hwnd, None, x, y, w, h, flags) };
+}
+
+/// The picture-in-picture mirror is about to show a frame of this size while it
+/// changes shape. The window takes that shape first, at the user's size, so when
+/// the browser gets the frame the window already fits it and stays put: the
+/// window and the picture move together, without jumps or wobble.
+pub fn pip_shape(w: f64, h: f64) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let Ok(p) = PIP.lock() else { return };
+    if p.hwnd == 0 || p.sizing {
+        return;
+    }
+    let hwnd = HWND(p.hwnd as _);
+    let target = pip_target(&p, hwnd, w / h);
+    drop(p);
+    PIP_SHAPE_AT.store(app_ms(), Ordering::SeqCst);
+    pip_place(hwnd, target);
+}
+
+/// When the video's shape changes, the browser keeps the window's height and
+/// stretches its width (with a minimum width), so going portrait → landscape →
+/// portrait makes the window bigger each time and moves it. Instead the window
+/// keeps the area the user gave it, takes the new shape, and stays pinned to
+/// its corner of the screen.
+unsafe extern "system" fn on_pip_moved(
+    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    time: u32,
+) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, IsWindowVisible, EVENT_SYSTEM_MOVESIZEEND,
+        EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GWL_EXSTYLE, OBJID_WINDOW, WS_EX_TOPMOST,
+    };
+    unsafe {
+        if id_object != OBJID_WINDOW.0 || hwnd.is_invalid() || GetAncestor(hwnd, GA_ROOT) != hwnd || GetWindowTextLengthW(hwnd) == 0 {
+            return;
+        }
+        // Picture in picture is the browser's only always-on-top window.
+        if !IsWindowVisible(hwnd).as_bool() || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+            return;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return;
+        }
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w < 100 || h < 100 {
+            return;
+        }
+        // Pin to the corner of the screen the window is nearest.
+        let pin = |p: &mut PipSize| {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let work = if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() { mi.rcWork } else { r };
+            p.area = (w * h) as f64;
+            p.right = (r.left + r.right) / 2 > (work.left + work.right) / 2;
+            p.bottom = (r.top + r.bottom) / 2 > (work.top + work.bottom) / 2;
+            p.corner = (if p.right { r.right } else { r.left }, if p.bottom { r.bottom } else { r.top });
+        };
+        let Ok(mut p) = PIP.lock() else { return };
+        if p.hwnd != hwnd.0 as isize {
+            p.hwnd = hwnd.0 as isize;
+            p.sizing = false;
+            p.since = time;
+            pin(&mut p);
+            return;
+        }
+        if event == EVENT_SYSTEM_MOVESIZESTART {
+            p.sizing = true;
+            return;
+        }
+        if event == EVENT_SYSTEM_MOVESIZEEND {
+            p.sizing = false;
+            pin(&mut p);
+            return;
+        }
+        if p.sizing || time.wrapping_sub(p.since) < 250 {
+            if !p.sizing {
+                pin(&mut p);
+            }
+            return;
+        }
+        // While the shape animates, the page's frames place the window.
+        if app_ms().saturating_sub(PIP_SHAPE_AT.load(Ordering::SeqCst)) < 150 {
+            return;
+        }
+        let target = pip_target(&p, hwnd, w as f64 / h as f64);
+        drop(p);
+        let (x, y, tw, th) = target;
+        if (tw - w).abs() <= 2 && (th - h).abs() <= 2 && (x - r.left).abs() <= 2 && (y - r.top).abs() <= 2 {
+            return;
+        }
+        pip_place(hwnd, target);
     }
 }
 
@@ -218,6 +368,8 @@ unsafe extern "system" fn on_browser_window_shown(
         }
         // Same taskbar button as the main window.
         set_window_app_id(hwnd);
+        // Picture in picture: remember the size it opens at.
+        on_pip_moved(_hook, _event, hwnd, id_object, _id_child, _thread, _time);
     }
 }
 

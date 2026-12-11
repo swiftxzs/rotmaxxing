@@ -49,7 +49,8 @@
   next post without leaving it.
 - **Smooth changes between posts.** On TikTok, every change of post in picture in picture is
   animated: the window reshapes to the next post (portrait, square, landscape) on a spring curve
-  and the pictures cross-fade. Photo posts work too: the window follows the slideshow.
+  and the pictures cross-fade. The window keeps the size you gave it and stays in its corner.
+  Photo posts work too: the window follows the slideshow.
 - **Auto next** (off until you turn it on in Settings). When a video or reel ends, the feed moves
   on to the next post, in the window or in picture in picture.
 - **Search bar** for searches, `@usernames` or pasted links, plus a *For you / Following* switch to
@@ -232,8 +233,6 @@ covers what they don't, such as request blocking and suspending hidden views.
 - The sponsored and suggested filters read the sites' labels in English and several other
   languages. When TikTok or Instagram change their pages, `ui/site.js` may need an update:
   please open an issue with a screenshot.
-- Picture in picture keeps the window's height when the shape changes, so a landscape post opens
-  wide; resize it like any window.
 
 ## Credits
 
