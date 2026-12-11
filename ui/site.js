@@ -16,8 +16,8 @@
   // Styles for the download buttons (see Download buttons below).
   const DL_CSS = `.rm-dl{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:center;cursor:pointer;
 color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .15s}
-.rm-dl:hover{transform:scale(1.08);background:#7c4dff!important;opacity:1!important}
-.rm-dl.rm-busy{animation:rm-pulse .7s ease-in-out infinite;background:#7c4dff!important}
+.rm-dl:hover{transform:scale(1.06);background:rgba(255,255,255,.22)!important;opacity:1!important}
+.rm-dl.rm-busy{animation:rm-pulse .7s ease-in-out infinite;background:rgba(255,255,255,.28)!important}
 @keyframes rm-pulse{50%{opacity:.45}}
 .rm-dl-ig{position:absolute;top:10px;right:10px;z-index:30;width:34px;height:34px;background:rgba(0,0,0,.55);opacity:.85}
 .rm-dl-tt{width:48px;height:48px;margin:6px auto 10px;background:rgba(84,84,84,.5);flex:none}
@@ -48,7 +48,9 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       const n = list.length - kept.length;
       if (!n) return text;
       window.__rdAds.dropped += n;
-      list.filter(isTikTokAd).slice(0, 3).forEach((it) => window.__rdAds.sample.push(Object.keys(it).filter((k) => /ad|brand|commerce/i.test(k))));
+      if (window.__rdAds.sample.length < 10) {
+        list.filter(isTikTokAd).slice(0, 3).forEach((it) => window.__rdAds.sample.push(Object.keys(it).filter((k) => /ad|brand|commerce/i.test(k))));
+      }
       if (data.itemList) data.itemList = kept; else data.item_list = kept;
       post({ t: 'hidden', n });
       return JSON.stringify(data);
@@ -204,6 +206,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       queue.clear();
     }
     if (newlyHidden) { post({ t: 'hidden', n: newlyHidden }); newlyHidden = 0; }
+    if (!document.hidden) { if (site === 'instagram') igScan(); else ttScan(); }
   }
 
   function schedule() {
@@ -429,7 +432,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   setInterval(() => {
     if (document.hidden || !document.body) return;
     if (site === 'instagram') igScan(); else ttScan();
-  }, 1000);
+  }, 5000);
 
   // ---- Skip to the next or previous post ----------------------------------------
   // Shown as next/previous buttons in the picture-in-picture window.
@@ -509,7 +512,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   window.__rdPhotoPip = async (from) => {
     const first = currentMedia();
     if (!first) return 'none';
-    const MAX = 1280;
+    const MAX = 960;
     // A critically damped spring (no overshoot), settled after SETTLE ms.
     const SPRING = 2 * Math.PI / 0.42, SETTLE = 560;
     const spring = (ms) => { if (ms >= SETTLE) return 1; const t = ms / 1000; return 1 - (1 + SPRING * t) * Math.exp(-SPRING * t); };
@@ -520,7 +523,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       if (!im) {
         im = new Image(); im.crossOrigin = 'anonymous'; im.src = src;
         images.set(src, im);
-        if (images.size > 30) images.delete(images.keys().next().value);
+        if (images.size > 8) images.delete(images.keys().next().value);
       }
       return im;
     };
@@ -591,7 +594,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       }
       const fade = spring(now - fadeFrom);
       const moving = !!morph || fade < 1;
-      const live = src && src.tagName === 'VIDEO';
+      const live = src && src.tagName === 'VIDEO' && !src.paused;
       if (moving || live || !settled) {
         ctx.globalAlpha = 1;
         ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
@@ -609,11 +612,11 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     // the screen); a timer when the page is hidden or nothing changes.
     const schedule = (wait) => {
       if (!wait && !document.hidden) raf = requestAnimationFrame(frame);
-      else timer = setTimeout(frame, wait || 16);
+      else timer = setTimeout(frame, wait || 33);
     };
-    v.__rdKick = () => { cancelAnimationFrame(raf); clearTimeout(timer); frame(); };
+    v.__rdKick = () => { settled = false; cancelAnimationFrame(raf); clearTimeout(timer); frame(); };
     frame();
-    v.srcObject = canvas.captureStream(60);
+    v.srcObject = canvas.captureStream(30);
     // The window's play/pause button controls the post's sound.
     let sound = null;
     v.addEventListener('pause', () => { if (!document.pictureInPictureElement) return; sound = postSound(); if (sound) sound.pause(); });
@@ -626,23 +629,22 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       const m = pipMedia();
       if (m) m.muted = v.muted;
     });
-    v.addEventListener('leavepictureinpicture', () => {
+    const cleanup = () => {
       stopped = true;
       cancelAnimationFrame(raf); clearTimeout(timer);
-      v.srcObject.getTracks().forEach((t) => t.stop());
+      if (v.srcObject) v.srcObject.getTracks().forEach((t) => t.stop());
+      v.srcObject = null;
       v.remove();
+      images.clear();
+      canvas.width = canvas.height = prev.width = prev.height = 0;
       if (mirrorVideo === v) { mirrorVideo = null; window.__rdPhotoPipMirror = null; window.__rdPipWindow = null; }
-    }, { once: true });
+    };
+    v.addEventListener('leavepictureinpicture', cleanup, { once: true });
     try {
       await v.play();
       window.__rdPipWindow = await v.requestPictureInPicture();
     } catch (e) {
-      // Didn't get into picture in picture: don't leave it running.
-      stopped = true;
-      cancelAnimationFrame(raf); clearTimeout(timer);
-      v.srcObject.getTracks().forEach((t) => t.stop());
-      v.remove();
-      if (mirrorVideo === v) { mirrorVideo = null; window.__rdPhotoPipMirror = null; }
+      cleanup();
       throw e;
     }
     bindPipButtons();
@@ -739,8 +741,12 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     };
   }
   document.addEventListener('enterpictureinpicture', bindPipButtons, true);
-  for (const ev of ['timeupdate', 'play', 'pause', 'durationchange', 'loadedmetadata']) {
-    document.addEventListener(ev, (e) => { if (e.target !== mirrorVideo) syncPipPosition(); }, true);
+  for (const ev of ['timeupdate', 'play', 'pause', 'durationchange', 'loadedmetadata', 'seeked']) {
+    document.addEventListener(ev, (e) => {
+      if (e.target === mirrorVideo) return;
+      if ((ev === 'play' || ev === 'seeked') && mirrorVideo && mirrorVideo.__rdKick) mirrorVideo.__rdKick();
+      syncPipPosition();
+    }, true);
   }
   // Closed: give the buttons back to the site.
   document.addEventListener('leavepictureinpicture', (e) => {
@@ -938,7 +944,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       sendColour();
     };
     if (document.body) watch(); else addEventListener('DOMContentLoaded', watch, { once: true });
-    setInterval(sendColour, 3000);
+    setInterval(() => { if (!document.hidden) sendColour(); }, 8000);
     addEventListener('pageshow', () => { sent = ''; sendColour(); });
   }
 

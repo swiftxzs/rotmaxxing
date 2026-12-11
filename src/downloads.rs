@@ -79,6 +79,16 @@ impl Downloads {
             it.status = "error".into();
             it.error = "Interrupted when RotMaxxing closed".into();
         }
+        // Sweep any leftover temporary cookie files from an earlier crash.
+        if let Some(tmp_dir) = bin_dir.parent().map(|p| p.join("tmp")) {
+            if let Ok(entries) = std::fs::read_dir(&tmp_dir) {
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().starts_with("cookies-") {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
         Self { inner: Arc::new(Mutex::new(Inner { items, procs: HashMap::new(), running: 0 })), notify, bin_dir }
     }
 
@@ -208,6 +218,8 @@ impl Downloads {
                                 Ok(()) => {
                                     it.status = "done".into();
                                     it.percent = 100.0;
+                                    // Signed CDN URLs expire and bloat downloads.json / IPC.
+                                    it.media.clear();
                                 }
                                 Err(e) => {
                                     it.status = "error".into();
@@ -243,7 +255,7 @@ impl Downloads {
             let file = if media.len() == 1 { format!("{stem}.{}", ext_of(url)) } else { format!("{stem} ({}).{}", i + 1, ext_of(url)) };
             let dest = unique_path(&dir.join(file));
             let mut cmd = Command::new("curl.exe");
-            cmd.args(["-sS", "-L", "--fail", "--retry", "2", "--max-time", "120", "-e", &referer, "-o"])
+            cmd.args(["-sS", "-L", "--proto", "=https", "--proto-redir", "=https", "--fail", "--retry", "2", "--max-time", "120", "-e", &referer, "-o"])
                 .arg(&dest)
                 .arg("--")
                 .arg(url)
@@ -316,7 +328,9 @@ impl Downloads {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let cookie_file = match cookies {
             Some(text) => {
-                let p = std::env::temp_dir().join(format!("rotmaxxing-{}.txt", new_id()));
+                let tmp_dir = self.bin_dir.parent().map(|p| p.join("tmp")).unwrap_or_else(std::env::temp_dir);
+                let _ = std::fs::create_dir_all(&tmp_dir);
+                let p = tmp_dir.join(format!("cookies-{}.txt", new_id()));
                 std::fs::write(&p, text).map_err(|e| e.to_string())?;
                 Some(p)
             }
@@ -411,7 +425,7 @@ impl Downloads {
     pub fn fetch_ytdlp(&self) -> Result<Ytdlp, String> {
         let curl = |args: &[&str]| {
             Command::new("curl.exe")
-                .args(["-sSL", "--fail", "--retry", "2"])
+                .args(["-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--retry", "2"])
                 .args(args)
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdin(Stdio::null())

@@ -18,10 +18,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowRect, IsIconic,
-    IsWindow, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetTimer, SetWindowPos,
-    ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_SETCURSOR,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetTimer,
+    SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const FLAG_OPEN: u8 = 1 << 0;
@@ -127,6 +127,7 @@ impl Layout {
 
 struct OverlayState {
     visible: bool,
+    timer_on: bool,
     alpha: f32,
     leave_ticks: u32,
     peek_ticks: u32,
@@ -139,6 +140,7 @@ struct OverlayState {
 
 static STATE: std::sync::Mutex<OverlayState> = std::sync::Mutex::new(OverlayState {
     visible: false,
+    timer_on: false,
     alpha: 0.0,
     leave_ticks: 0,
     peek_ticks: 0,
@@ -178,7 +180,7 @@ fn run_thread() {
             return;
         };
         OVERLAY_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
-        SetTimer(Some(hwnd), TIMER_ID, 33, None);
+        // Timer starts lazily in tick() only while PiP is open (zero idle wakeups).
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -240,6 +242,10 @@ fn hide(hwnd: HWND, st: &mut OverlayState) {
         unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
         st.visible = false;
     }
+    if st.timer_on {
+        unsafe { let _ = KillTimer(Some(hwnd), TIMER_ID); }
+        st.timer_on = false;
+    }
     st.alpha = 0.0;
     st.leave_ticks = 0;
     st.peek_ticks = 0;
@@ -257,6 +263,10 @@ fn tick(hwnd: HWND, force: bool) {
     if flags & FLAG_OPEN == 0 || pip_raw == 0 {
         hide(hwnd, &mut st);
         return;
+    }
+    if !st.timer_on {
+        unsafe { SetTimer(Some(hwnd), TIMER_ID, 33, None); }
+        st.timer_on = true;
     }
     let pip_hwnd = HWND(pip_raw as _);
     unsafe {

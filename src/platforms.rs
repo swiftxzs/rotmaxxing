@@ -140,7 +140,7 @@ fn matches_pattern(host: &str) -> bool {
         let label = host.split('.').next().unwrap_or("");
         let rest = &host[label.len()..];
         label.strip_prefix(first).is_some_and(|tail| tail.is_empty() || tail.starts_with(|c: char| c == '-' || c.is_ascii_digit()))
-            && domains.iter().any(|d| rest == format!(".{d}"))
+            && domains.iter().any(|d| rest.strip_prefix('.') == Some(*d))
     })
 }
 
@@ -187,7 +187,7 @@ pub fn is_post_url(url: &str) -> bool {
 }
 
 fn matches_any(host: &str, list: &[&str]) -> bool {
-    list.iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
+    list.iter().any(|h| host.strip_suffix(*h).is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.')))
 }
 
 pub fn encode(s: &str) -> String {

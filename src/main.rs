@@ -146,7 +146,11 @@ fn serve(path: &str) -> Response<Cow<'static, [u8]>> {
             return Response::builder().status(404).body(Cow::Borrowed(&b""[..])).unwrap();
         }
     };
-    Response::builder().header("Content-Type", mime).body(Cow::Borrowed(body)).unwrap()
+    Response::builder()
+        .header("Content-Type", mime)
+        .header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+        .body(Cow::Borrowed(body))
+        .unwrap()
 }
 
 fn logical_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -313,7 +317,11 @@ impl App {
     }
 
     /// A site going out of view is paused and put to sleep, or closed outright.
+    /// Never pauses, suspends or unloads a tab that currently owns picture in picture.
     fn hide_site(&mut self, id: &'static str) {
+        if self.pip_tab == Some(id) {
+            return;
+        }
         self.hidden_since.insert(id, Instant::now());
         if self.settings.bool("unloadHidden") {
             self.sites.remove(id);
@@ -498,8 +506,14 @@ impl App {
                             self.push_state();
                         }
                     }
-                    Some("pipbusy") => win::pip_busy(),
-                    Some("pipsettled") => win::pip_settled(),
+                    Some("pipbusy") => {
+                        win::pip_busy();
+                        return;
+                    }
+                    Some("pipsettled") => {
+                        win::pip_settled();
+                        return;
+                    }
                     Some("pipstate") => {
                         let open = msg["open"].as_bool().unwrap_or(false);
                         if open {
@@ -515,6 +529,7 @@ impl App {
                             self.pip_tab = None;
                             pip_overlay::set_state(false, false, false, false, false);
                         }
+                        return;
                     }
                     Some("hidden") => {
                         self.blocked.fetch_add(msg["n"].as_u64().unwrap_or(0).min(100), Ordering::Relaxed);
@@ -594,6 +609,7 @@ impl App {
                     let js = format!("window.__rdPipAction && window.__rdPipAction({kind:?})");
                     win::eval_with_gesture(&wv.webview(), &js);
                 }
+                return;
             }
             Ev::MediaUrl(reply, id, url) => {
                 let res = match url {
@@ -609,11 +625,12 @@ impl App {
                 }
             }
             Ev::Suspend(id) => {
-                if self.page != id {
+                if self.page != id && self.pip_tab != Some(id) {
                     if let Some(wv) = self.sites.get(id) {
                         win::suspend(&wv.webview());
                     }
                 }
+                return;
             }
         }
         self.push_state();
@@ -920,7 +937,7 @@ impl App {
         let stale: Vec<&'static str> = self
             .hidden_since
             .iter()
-            .filter(|(id, since)| **id != self.page && since.elapsed() >= limit)
+            .filter(|(id, since)| **id != self.page && self.pip_tab != Some(**id) && since.elapsed() >= limit)
             .map(|(id, _)| *id)
             .collect();
         for id in stale {

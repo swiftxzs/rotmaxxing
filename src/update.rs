@@ -11,6 +11,7 @@ const LATEST: &str = "https://api.github.com/repos/swiftxzs/rotmaxxing/releases/
 const MSI: &str = "RotMaxxing-x64.msi";
 /// GitHub sends release assets from these hosts only.
 const ASSET_HOSTS: [&str; 2] = ["https://github.com/", "https://objects.githubusercontent.com/"];
+const REPO_PREFIX: &str = "https://github.com/swiftxzs/rotmaxxing/";
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -33,7 +34,7 @@ impl Release {
 
 fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
     let out = Command::new("curl.exe")
-        .args(["-sSL", "--fail", "--retry", "2", "--max-time", "120", "-H", "User-Agent: RotMaxxing-updater"])
+        .args(["-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--retry", "2", "--max-time", "120", "-H", "User-Agent: RotMaxxing-updater"])
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
@@ -76,10 +77,19 @@ fn check_against(current: &str) -> Result<Option<Release>, String> {
     if !ASSET_HOSTS.iter().any(|h| msi_url.starts_with(h)) {
         return Err("The installer link isn't on GitHub".into());
     }
+    let version = tag.trim_start_matches(['v', 'V']);
+    if version.is_empty() || !version.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return Err("Release version contains unexpected characters".into());
+    }
+    let page = v["html_url"]
+        .as_str()
+        .filter(|u| u.starts_with(REPO_PREFIX))
+        .unwrap_or("https://github.com/swiftxzs/rotmaxxing/releases/latest")
+        .to_string();
     Ok(Some(Release {
-        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        version: version.to_string(),
         notes: v["body"].as_str().unwrap_or_default().chars().take(2000).collect(),
-        page: v["html_url"].as_str().unwrap_or("https://github.com/swiftxzs/rotmaxxing/releases/latest").to_string(),
+        page,
         msi_url,
         msi_size: asset["size"].as_u64().unwrap_or(0),
         msi_sha256: asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(|d| d.to_ascii_lowercase()),
@@ -117,11 +127,12 @@ pub fn download(rel: &Release) -> Result<PathBuf, String> {
     if bytes.get(..8) != Some(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
         return bad("The download isn't an installer");
     }
-    if let Some(expected) = &rel.msi_sha256 {
-        let actual: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-        if &actual != expected {
-            return bad("The installer's checksum didn't match, so it was discarded");
-        }
+    let Some(expected) = &rel.msi_sha256 else {
+        return bad("GitHub did not provide a checksum for this installer");
+    };
+    let actual: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if &actual != expected {
+        return bad("The installer's checksum didn't match, so it was discarded");
     }
     let _ = std::fs::remove_file(&dest);
     std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
@@ -134,15 +145,16 @@ pub fn install_after_exit(msi: &PathBuf) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let pid = std::process::id();
     // Wait for this process to end (up to ~20 s), install with a progress bar only,
-    // then start the (new) app.
+    // then start the (new) app. Paths are passed via env vars to avoid shell quoting issues.
     let script = format!(
         "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.WaitForExit(20000) | Out-Null }}; \
-         $r = Start-Process msiexec.exe -ArgumentList '/i', '\"{msi}\"', '/passive', '/norestart' -Wait -PassThru; \
-         Start-Process '{exe}'; Remove-Item -LiteralPath '{msi}' -ErrorAction SilentlyContinue",
-        msi = msi.to_string_lossy().replace('\'', "''"),
-        exe = exe.to_string_lossy().replace('\'', "''"),
+         $msi = $env:ROTMAXXING_MSI; $exe = $env:ROTMAXXING_EXE; \
+         Start-Process msiexec.exe -ArgumentList @('/i', $msi, '/passive', '/norestart') -Wait; \
+         Start-Process -FilePath $exe; Remove-Item -LiteralPath $msi -ErrorAction SilentlyContinue"
     );
     Command::new("powershell.exe")
+        .env("ROTMAXXING_MSI", msi)
+        .env("ROTMAXXING_EXE", &exe)
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())

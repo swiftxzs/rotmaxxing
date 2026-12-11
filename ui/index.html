@@ -48,50 +48,50 @@
 
           <h2>Memory</h2>
           <div class="card">
-            <label class="set"><span>Sleep the app you're not looking at<small>Freezes it and lets Windows reclaim its memory. Switching back wakes it instantly.</small></span><input type="checkbox" data-setting="sleepHidden"></label>
-            <label class="set"><span>Close the app you're not looking at after<small>Frees its memory (70–120 MB) once you've been away a while. 0 means never.</small></span>
+            <label class="set"><span>Sleep background tab<small>Suspends the inactive site so Windows can reclaim RAM</small></span><input type="checkbox" data-setting="sleepHidden"></label>
+            <label class="set"><span>Close background tab after<small>Unloads the inactive site after being away. 0 = never.</small></span>
               <span class="num"><input type="number" min="0" max="1440" step="5" data-setting="closeHiddenAfter"> min</span></label>
-            <label class="set"><span>Close it right away<small>Lowest memory use. The other app reloads every time you switch back.</small></span><input type="checkbox" data-setting="unloadHidden"></label>
-            <label class="set"><span>Low memory mode<small>Smaller browser caches. Uses about 80 MB less on TikTok. Takes effect after you restart RotMaxxing.</small></span><input type="checkbox" data-setting="lowMemory"></label>
+            <label class="set"><span>Unload immediately on switch<small>Lowest memory use; reloads when you switch back</small></span><input type="checkbox" data-setting="unloadHidden"></label>
+            <label class="set"><span>Low memory mode<small>Smaller browser caches. Applies on next launch.</small></span><input type="checkbox" data-setting="lowMemory"></label>
           </div>
 
-          <h2>Less noise</h2>
+          <h2>Filters</h2>
           <div class="card">
-            <label class="set"><span>Block ads and trackers<small>Cancels ad, pixel and analytics requests</small></span><input type="checkbox" data-setting="blockTrackers"></label>
+            <label class="set"><span>Block ads and trackers<small>Cancels ad, pixel, and analytics requests</small></span><input type="checkbox" data-setting="blockTrackers"></label>
             <label class="set"><span>Hide sponsored posts</span><input type="checkbox" data-setting="filters.hideSponsored"></label>
             <label class="set"><span>Hide suggested posts <small>Instagram</small></span><input type="checkbox" data-setting="filters.hideSuggested"></label>
             <label class="set"><span>Hide Reels tab <small>Instagram</small></span><input type="checkbox" data-setting="filters.hideReelsTab"></label>
             <label class="set"><span>Hide Explore <small>Instagram</small></span><input type="checkbox" data-setting="filters.hideExplore"></label>
             <label class="set"><span>Hide LIVE <small>TikTok</small></span><input type="checkbox" data-setting="filters.hideLive"></label>
             <label class="set"><span>Hide Shop <small>TikTok</small></span><input type="checkbox" data-setting="filters.hideShop"></label>
-            <label class="set"><span>Hide like, view and follower counts</span><input type="checkbox" data-setting="filters.hideCounts"></label>
-            <label class="set"><span>Grayscale <small>Makes endless scrolling a little less gripping</small></span><input type="checkbox" data-setting="filters.grayscale"></label>
+            <label class="set"><span>Hide engagement counts<small>Likes, views, comments, and followers</small></span><input type="checkbox" data-setting="filters.hideCounts"></label>
+            <label class="set"><span>Grayscale</span><input type="checkbox" data-setting="filters.grayscale"></label>
           </div>
 
           <h2>Screen time</h2>
           <div class="card">
-            <label class="set"><span>Daily limit<small>Across both apps. 0 means no limit.</small></span>
+            <label class="set"><span>Daily limit<small>Combined across both sites. 0 = off.</small></span>
               <span class="num"><input type="number" min="0" max="1440" step="5" data-setting="dailyLimitMinutes"> min</span></label>
             <div class="usage" id="usage-week"></div>
           </div>
 
           <h2>Downloads</h2>
           <div class="card">
-            <div class="set"><span>Save to<small id="set-dl-dir"></small></span><button class="btn ghost" id="set-choose-dir">Change…</button></div>
-            <div class="set"><span>yt-dlp<small id="set-ytdlp-status">Checking…</small></span><button class="btn ghost" id="set-get-ytdlp">Get yt-dlp</button></div>
+            <div class="set"><span>Save to<small class="path" id="set-dl-dir"></small></span><button class="btn ghost" id="set-choose-dir">Change…</button></div>
+            <div class="set"><span>yt-dlp<small class="path" id="set-ytdlp-status">Checking…</small></span><button class="btn ghost" id="set-get-ytdlp">Get yt-dlp</button></div>
             <div class="progress" id="ytdlp-progress" hidden><i></i></div>
           </div>
 
           <h2>Updates</h2>
           <div class="card">
-            <div class="set"><span>RotMaxxing <b id="set-version"></b><small id="set-update-status">Checks GitHub for new releases</small></span><button class="btn ghost" id="set-check-update">Check for updates</button></div>
-            <label class="set"><span>Check for updates automatically<small>When you start the app and every six hours. Nothing installs without asking.</small></span><input type="checkbox" data-setting="checkUpdates"></label>
+            <div class="set"><span>RotMaxxing <b id="set-version"></b><small id="set-update-status">GitHub releases</small></span><button class="btn ghost" id="set-check-update">Check for updates</button></div>
+            <label class="set"><span>Check automatically<small>On launch and every 6 hours. Always asks before installing.</small></span><input type="checkbox" data-setting="checkUpdates"></label>
           </div>
 
           <h2>Accounts</h2>
           <div class="card">
-            <div class="set"><span>TikTok<small>Sign in on the TikTok page. Your session stays on this computer.</small></span><button class="btn danger" data-signout="tiktok">Sign out</button></div>
-            <div class="set"><span>Instagram<small>Sign in on the Instagram page. Your session stays on this computer.</small></span><button class="btn danger" data-signout="instagram">Sign out</button></div>
+            <div class="set"><span>TikTok<small>Stored locally in WebView2</small></span><button class="btn danger" data-signout="tiktok">Sign out</button></div>
+            <div class="set"><span>Instagram<small>Stored locally in WebView2</small></span><button class="btn danger" data-signout="instagram">Sign out</button></div>
           </div>
 
           <h2>Keyboard shortcuts</h2>
@@ -105,7 +105,7 @@
             <div><kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd><span>Zoom</span></div>
             <div><kbd>F11</kbd><span>Full screen</span></div>
           </div>
-          <p class="foot">RotMaxxing is not affiliated with TikTok or Instagram. It shows their websites with extras on top.</p>
+          <p class="foot">Not affiliated with TikTok or Instagram.</p>
         </div>
       </div>
     </section>
@@ -141,12 +141,12 @@
 
   <div id="limit" class="overlay" hidden>
     <div class="dialog">
-      <div class="big">⏳</div>
-      <h2>That's your time for today</h2>
+      <div class="dialog-ico" data-icon="clock"></div>
+      <h2>Daily limit reached</h2>
       <p id="limit-text">You've reached your daily limit.</p>
       <div class="actions">
         <button class="btn ghost" id="limit-snooze">5 more minutes</button>
-        <button class="btn" id="limit-close">I'm done</button>
+        <button class="btn" id="limit-close">Close for today</button>
       </div>
     </div>
   </div>

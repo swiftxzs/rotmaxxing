@@ -121,7 +121,8 @@ pub fn open_external(target: &str) {
 
 pub fn show_in_folder(file: &str) {
     use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{file}\"")).spawn();
+    let safe = file.replace('"', "");
+    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{safe}\"")).spawn();
 }
 
 pub fn pick_folder(owner: isize, start: &str) -> Option<String> {
