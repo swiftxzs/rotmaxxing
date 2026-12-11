@@ -1,6 +1,6 @@
-> **This is the first version of ReelDesk, built on Electron, kept for comparison.** The current app is the Rust + WebView2 version at the [root of this repo](../README.md), which is about 300 times smaller on disk and lighter on CPU.
+> **This is the first version of RotMaxxing, built on Electron, kept for comparison.** The current app is the Rust + WebView2 version at the [root of this repo](../README.md), which is about 300 times smaller on disk and lighter on CPU.
 
-# ReelDesk
+# RotMaxxing
 
 A desktop app for TikTok and Instagram, inspired by [Stream Tube](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop):
 no browser tab, no sponsored posts, less noise, downloads built in.
@@ -50,8 +50,8 @@ npm run dist
 
 Stream Tube is a fully native client that talks to YouTube's internal API. TikTok and Instagram have
 no comparable API that a client can use without being blocked (or getting the account flagged), so
-ReelDesk shows the real websites in an Electron shell and adds its features on top. Filters match
+RotMaxxing shows the real websites in an Electron shell and adds its features on top. Filters match
 English labels ("Sponsored", "Suggested for you") plus a few common translations; if either site
 changes its markup, the selectors in `src/preload-site.js` may need updating.
 
-ReelDesk is not affiliated with TikTok, ByteDance, Instagram or Meta.
+RotMaxxing is not affiliated with TikTok, ByteDance, Instagram or Meta.

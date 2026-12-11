@@ -1,4 +1,4 @@
-<h1 align="center">ReelDesk</h1>
+<h1 align="center">RotMaxxing</h1>
 
 <p align="center">
   TikTok and Instagram in one light desktop window for Windows.<br>
@@ -14,14 +14,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/settings.png" alt="ReelDesk settings" width="900">
+  <img src="docs/settings.png" alt="RotMaxxing settings" width="900">
 </p>
 
 ## Why
 
 I wanted TikTok and Instagram on my desktop without keeping browser tabs open,
 without sponsored posts, and without a 300 MB Electron app sitting in memory.
-ReelDesk shows the real websites, so sign-in and everything else works as
+RotMaxxing shows the real websites, so sign-in and everything else works as
 usual, and adds what the sites don't have on top.
 
 Inspired by [Stream Tube](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop),
@@ -61,7 +61,7 @@ which does the same for YouTube.
 ## Light on memory and CPU
 
 The pages themselves (TikTok's video feed above all) use most of the memory
-in any app; ReelDesk's own process uses about 4 MB. What it does about the rest:
+in any app; RotMaxxing's own process uses about 4 MB. What it does about the rest:
 
 - **One browser engine for everything.** The app's UI and both sites share a
   single WebView2 environment, and nothing is bundled.
@@ -101,6 +101,16 @@ Measured on Windows 11 (private memory of all processes, CPU used over 15 s):
 | <kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd> | Zoom |
 | <kbd>F11</kbd> | Full screen |
 
+## Download
+
+Get **RotMaxxing.exe** from the [latest release](https://github.com/swiftxzs/rotmaxxing/releases/latest)
+and run it. Nothing to install: it uses the WebView2 that comes with Windows 11
+(on Windows 10, install the
+[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) first).
+
+The exe isn't code-signed, so Windows SmartScreen may warn the first time:
+choose *More info* → *Run anyway*, or build it yourself from source below.
+
 ## Build and run
 
 Needs [Rust](https://rustup.rs) with the MSVC toolchain. WebView2 comes with
@@ -112,15 +122,15 @@ cargo build --release
 ```
 
 ```powershell
-.\target\release\reeldesk.exe
+.\target\release\rotmaxxing.exe
 ```
 
-`reeldesk.exe --start=instagram` opens on Instagram instead of the start page
+`rotmaxxing.exe --start=instagram` opens on Instagram instead of the start page
 set in Settings.
 
 ## How it works
 
-ReelDesk is one window with three WebView2 views: the app's own UI (sidebar,
+RotMaxxing is one window with three WebView2 views: the app's own UI (sidebar,
 top bar, settings and downloads pages, served from inside the exe) and one view
 per site, created the first time you open it. It uses
 [wry](https://github.com/tauri-apps/wry) and [tao](https://github.com/tauri-apps/tao)
@@ -139,7 +149,7 @@ wry doesn't expose: request blocking, suspending hidden views, and full-screen v
 | `electron/` | The first version, built on Electron, kept for comparison |
 
 Your data stays on your computer: settings, screen time and download history in
-`%APPDATA%\ReelDesk`, sign-ins and site data in `%LOCALAPPDATA%\ReelDesk`.
+`%APPDATA%\RotMaxxing`, sign-ins and site data in `%LOCALAPPDATA%\RotMaxxing`.
 
 ## Known limits
 
@@ -150,7 +160,7 @@ Your data stays on your computer: settings, screen time and download history in
 
 ## Disclaimer
 
-ReelDesk is not affiliated with, endorsed by or connected to TikTok, ByteDance,
+RotMaxxing is not affiliated with, endorsed by or connected to TikTok, ByteDance,
 Instagram or Meta. It displays their websites; their terms of service apply.
 Download only content you have the right to save.
 

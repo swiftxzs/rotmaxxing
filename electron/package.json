@@ -1,6 +1,6 @@
 {
-  "name": "reeldesk",
-  "productName": "ReelDesk",
+  "name": "rotmaxxing",
+  "productName": "RotMaxxing",
   "version": "0.1.0",
   "description": "A desktop app for TikTok and Instagram: no sponsored posts, less noise, downloads built in.",
   "main": "src/main.js",
@@ -15,8 +15,8 @@
     "electron-builder": "^26.0.0"
   },
   "build": {
-    "appId": "app.reeldesk.desktop",
-    "productName": "ReelDesk",
+    "appId": "app.rotmaxxing.desktop",
+    "productName": "RotMaxxing",
     "files": ["src/**/*", "package.json"],
     "directories": { "output": "dist" }
   }

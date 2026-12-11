@@ -1,4 +1,4 @@
-// Ad and tracker requests ReelDesk cancels. Kept short on purpose: only hosts and
+// Ad and tracker requests RotMaxxing cancels. Kept short on purpose: only hosts and
 // paths that the sites keep working without.
 const { hostMatches } = require('./platforms');
 

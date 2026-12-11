@@ -24,7 +24,7 @@
   });
   const on = (event) => (fn) => { (listeners[event] = listeners[event] || []).push(fn); };
 
-  window.reeldesk = {
+  window.rotmaxxing = {
     init: () => invoke('init'),
     setContentRect: (r) => send('content-rect', r),
     show: (page) => send('show', page),

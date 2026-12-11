@@ -1,4 +1,4 @@
-/* global reeldesk */
+/* global rotmaxxing */
 'use strict';
 
 const $ = (s) => document.querySelector(s);
@@ -41,26 +41,26 @@ function toast(msg) {
 
 function reportRect() {
   const r = $('#content').getBoundingClientRect();
-  reeldesk.setContentRect({ x: r.left, y: r.top, width: r.width, height: r.height });
+  rotmaxxing.setContentRect({ x: r.left, y: r.top, width: r.width, height: r.height });
 }
 new ResizeObserver(reportRect).observe($('#content'));
 window.addEventListener('resize', reportRect);
 
 // ---- Navigation -------------------------------------------------------------
 
-$$('.side').forEach((b) => b.addEventListener('click', () => reeldesk.show(b.dataset.page)));
-$('#btn-back').addEventListener('click', () => reeldesk.nav('back'));
-$('#btn-forward').addEventListener('click', () => reeldesk.nav('forward'));
-$('#btn-reload').addEventListener('click', () => reeldesk.nav(state.loading ? 'stop' : 'reload'));
-$$('#feed-switch button').forEach((b) => b.addEventListener('click', () => reeldesk.nav(b.dataset.feed)));
-$('#btn-external').addEventListener('click', () => reeldesk.openExternal());
+$$('.side').forEach((b) => b.addEventListener('click', () => rotmaxxing.show(b.dataset.page)));
+$('#btn-back').addEventListener('click', () => rotmaxxing.nav('back'));
+$('#btn-forward').addEventListener('click', () => rotmaxxing.nav('forward'));
+$('#btn-reload').addEventListener('click', () => rotmaxxing.nav(state.loading ? 'stop' : 'reload'));
+$$('#feed-switch button').forEach((b) => b.addEventListener('click', () => rotmaxxing.nav(b.dataset.feed)));
+$('#btn-external').addEventListener('click', () => rotmaxxing.openExternal());
 $('#btn-pip').addEventListener('click', async () => {
-  const r = await reeldesk.pip();
+  const r = await rotmaxxing.pip();
   if (r === 'none') toast('No video playing on screen');
   else if (String(r).startsWith('error')) toast('Picture in picture is not available for this video');
 });
 $('#btn-download').addEventListener('click', async () => {
-  const r = await reeldesk.downloadCurrent();
+  const r = await rotmaxxing.downloadCurrent();
   toast(r.ok ? 'Added to downloads' : r.error);
 });
 
@@ -71,10 +71,10 @@ address.addEventListener('blur', () => { addressEditing = false; renderState(); 
 address.addEventListener('keydown', (e) => { if (e.key === 'Escape') address.blur(); });
 $('#address-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  reeldesk.go(address.value);
+  rotmaxxing.go(address.value);
   address.blur();
 });
-reeldesk.onFocusAddress(() => { address.focus(); address.select(); });
+rotmaxxing.onFocusAddress(() => { address.focus(); address.select(); });
 
 function feedOf(url) {
   try {
@@ -121,7 +121,7 @@ function renderState() {
   const su = $('#status-usage');
   su.textContent = `Today: ${fmtDur(total)}${lim ? ` of ${lim} min` : ''}  ·  TikTok ${fmtDur(u.tiktok || 0)}  ·  Instagram ${fmtDur(u.instagram || 0)}`;
   su.classList.toggle('over', lim > 0 && total >= lim * 60);
-  document.title = site && state.title ? `${state.title} — ReelDesk` : 'ReelDesk';
+  document.title = site && state.title ? `${state.title} — RotMaxxing` : 'RotMaxxing';
 }
 
 function fmtDur(sec) {
@@ -129,7 +129,7 @@ function fmtDur(sec) {
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
 }
 
-reeldesk.onState((s) => {
+rotmaxxing.onState((s) => {
   const pageChanged = s.page !== state.page;
   state = s;
   renderState();
@@ -139,7 +139,7 @@ reeldesk.onState((s) => {
     if (s.page === 'downloads') checkYtdlp();
   }
 });
-reeldesk.onToast(toast);
+rotmaxxing.onToast(toast);
 
 // ---- Downloads --------------------------------------------------------------
 
@@ -185,24 +185,24 @@ $('#dl-list').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-act]');
   if (!b) return;
   const { act, id } = b.dataset;
-  if (act === 'show') reeldesk.showFile(id);
-  if (act === 'retry') reeldesk.retryDownload(id);
-  if (act === 'cancel') reeldesk.cancelDownload(id);
+  if (act === 'show') rotmaxxing.showFile(id);
+  if (act === 'retry') rotmaxxing.retryDownload(id);
+  if (act === 'cancel') rotmaxxing.cancelDownload(id);
 });
 $('#dl-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const input = $('#dl-url');
-  const r = await reeldesk.downloadUrl(input.value);
+  const r = await rotmaxxing.downloadUrl(input.value);
   if (r.ok) input.value = '';
   else toast(r.error);
 });
-$('#dl-clear').addEventListener('click', () => reeldesk.clearDownloads());
-$('#dl-open-dir').addEventListener('click', () => reeldesk.openDownloadDir());
+$('#dl-clear').addEventListener('click', () => rotmaxxing.clearDownloads());
+$('#dl-open-dir').addEventListener('click', () => rotmaxxing.openDownloadDir());
 $('#dl-get-ytdlp').addEventListener('click', (e) => { e.preventDefault(); getYtdlp(); });
-reeldesk.onDownloads((items) => { downloads = items; renderDownloads(); });
+rotmaxxing.onDownloads((items) => { downloads = items; renderDownloads(); });
 
 async function checkYtdlp() {
-  const r = await reeldesk.ytdlpStatus();
+  const r = await rotmaxxing.ytdlpStatus();
   ytdlpOk = !!r;
   $('#dl-ytdlp-hint').hidden = ytdlpOk;
   $('#set-ytdlp-status').textContent = r ? `Version ${r.version} · ${r.path}` : 'Not installed';
@@ -214,13 +214,13 @@ async function getYtdlp() {
   btn.disabled = true;
   $('#ytdlp-progress').hidden = false;
   toast('Downloading yt-dlp from GitHub…');
-  const r = await reeldesk.ytdlpFetch();
+  const r = await rotmaxxing.ytdlpFetch();
   btn.disabled = false;
   $('#ytdlp-progress').hidden = true;
   toast(r.ok ? `yt-dlp ${r.version} is ready` : `Couldn't get yt-dlp: ${r.error}`);
   checkYtdlp();
 }
-reeldesk.onYtdlpProgress((f) => { $('#ytdlp-progress i').style.width = `${Math.round(f * 100)}%`; });
+rotmaxxing.onYtdlpProgress((f) => { $('#ytdlp-progress i').style.width = `${Math.round(f * 100)}%`; });
 
 // ---- Settings ---------------------------------------------------------------
 
@@ -242,16 +242,16 @@ $$('[data-setting]').forEach((el) => {
   el.addEventListener('change', async () => {
     let v = el.type === 'checkbox' ? el.checked : el.value;
     if (el.type === 'number') v = Math.max(0, Math.min(1440, parseInt(v, 10) || 0));
-    settings = await reeldesk.setSettings(nest(el.dataset.setting, v));
+    settings = await rotmaxxing.setSettings(nest(el.dataset.setting, v));
   });
 });
 $('#set-choose-dir').addEventListener('click', async () => {
-  const dir = await reeldesk.chooseDownloadDir();
+  const dir = await rotmaxxing.chooseDownloadDir();
   if (dir) { settings.downloadDir = dir; $('#set-dl-dir').textContent = dir; }
 });
 $('#set-get-ytdlp').addEventListener('click', getYtdlp);
 $$('[data-signout]').forEach((b) => b.addEventListener('click', async () => {
-  if (await reeldesk.signOut(b.dataset.signout)) toast('Signed out');
+  if (await rotmaxxing.signOut(b.dataset.signout)) toast('Signed out');
 }));
 
 let usageDays = {};
@@ -280,17 +280,17 @@ function renderUsage() {
 
 // ---- Daily limit ------------------------------------------------------------
 
-reeldesk.onLimit(({ minutes }) => {
+rotmaxxing.onLimit(({ minutes }) => {
   $('#limit-text').textContent = `You've spent ${minutes} minutes on TikTok and Instagram today.`;
   $('#limit').hidden = false;
 });
-$('#limit-snooze').addEventListener('click', () => { $('#limit').hidden = true; reeldesk.snoozeLimit(5); });
-$('#limit-close').addEventListener('click', () => { $('#limit').hidden = true; reeldesk.closeForToday(); });
+$('#limit-snooze').addEventListener('click', () => { $('#limit').hidden = true; rotmaxxing.snoozeLimit(5); });
+$('#limit-close').addEventListener('click', () => { $('#limit').hidden = true; rotmaxxing.closeForToday(); });
 
 // ---- Start ------------------------------------------------------------------
 
 let defaultDir = '';
-reeldesk.init().then((init) => {
+rotmaxxing.init().then((init) => {
   settings = init.settings;
   downloads = init.downloads;
   defaultDir = init.downloadDir;

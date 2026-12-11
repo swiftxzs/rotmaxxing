@@ -7,7 +7,7 @@ const on = (channel) => (cb) => {
   return () => ipcRenderer.removeListener(channel, h);
 };
 
-contextBridge.exposeInMainWorld('reeldesk', {
+contextBridge.exposeInMainWorld('rotmaxxing', {
   init: () => ipcRenderer.invoke('shell:get-init'),
   setContentRect: (r) => ipcRenderer.send('shell:content-rect', r),
   show: (page) => ipcRenderer.send('shell:show', page),

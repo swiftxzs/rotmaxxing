@@ -1,12 +1,12 @@
 // Runs inside the TikTok and Instagram pages (top frame only). Hides
 // sponsored posts and the parts of each site turned off in Settings, reports
-// in-page navigation, and forwards ReelDesk's keyboard shortcuts.
+// in-page navigation, and forwards RotMaxxing's keyboard shortcuts.
 (() => {
-  if (window.__reeldesk) return;
-  window.__reeldesk = true;
+  if (window.__rotmaxxing) return;
+  window.__rotmaxxing = true;
 
-  const HIDDEN_ATTR = 'data-reeldesk-hidden';
-  const STORE_KEY = 'reeldesk.filters';
+  const HIDDEN_ATTR = 'data-rotmaxxing-hidden';
+  const STORE_KEY = 'rotmaxxing.filters';
   const host = location.hostname;
   const site = /(^|\.)tiktok\.com$/.test(host) ? 'tiktok' : /(^|\.)instagram\.com$/.test(host) ? 'instagram' : null;
   if (!site) return;
@@ -43,7 +43,7 @@
     if (!document.documentElement) return;
     if (!styleEl || !styleEl.isConnected) {
       styleEl = document.createElement('style');
-      styleEl.id = 'reeldesk-filters';
+      styleEl.id = 'rotmaxxing-filters';
       (document.head || document.documentElement).appendChild(styleEl);
     }
     styleEl.textContent = buildCss();
@@ -129,7 +129,7 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
   else start();
 
-  // Called by ReelDesk when filters change in Settings.
+  // Called by RotMaxxing when filters change in Settings.
   window.__rdSetFilters = (f) => {
     filters = f || {};
     try { localStorage.setItem(STORE_KEY, JSON.stringify(filters)); } catch (e) { /* private mode */ }

@@ -95,10 +95,22 @@ impl JsonFile {
 
 pub fn config_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("ReelDesk")
+    base.join("RotMaxxing")
 }
 
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(config_dir);
-    base.join("ReelDesk")
+    base.join("RotMaxxing")
+}
+
+/// The app was called ReelDesk before. Move its folders to the new name once,
+/// so sign-ins, settings and yt-dlp carry over.
+pub fn migrate_old_name() {
+    for var in ["APPDATA", "LOCALAPPDATA"] {
+        let Some(base) = std::env::var_os(var).map(PathBuf::from) else { continue };
+        let (old, new) = (base.join("ReelDesk"), base.join("RotMaxxing"));
+        if old.is_dir() && !new.exists() {
+            let _ = std::fs::rename(&old, &new);
+        }
+    }
 }

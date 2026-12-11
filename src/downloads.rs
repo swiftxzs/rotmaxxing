@@ -69,7 +69,7 @@ impl Downloads {
         let mut items = saved;
         for it in items.iter_mut().filter(|i| i.status == "running" || i.status == "queued") {
             it.status = "error".into();
-            it.error = "Interrupted when ReelDesk closed".into();
+            it.error = "Interrupted when RotMaxxing closed".into();
         }
         Self { inner: Arc::new(Mutex::new(Inner { items, procs: HashMap::new(), running: 0 })), notify, bin_dir }
     }
@@ -191,7 +191,7 @@ impl Downloads {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let cookie_file = match cookies {
             Some(text) => {
-                let p = std::env::temp_dir().join(format!("reeldesk-{}.txt", new_id()));
+                let p = std::env::temp_dir().join(format!("rotmaxxing-{}.txt", new_id()));
                 std::fs::write(&p, text).map_err(|e| e.to_string())?;
                 Some(p)
             }

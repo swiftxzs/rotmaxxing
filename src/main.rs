@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"]
-//! ReelDesk: TikTok and Instagram in one light window. The UI and both sites
+//! RotMaxxing: TikTok and Instagram in one light window. The UI and both sites
 //! are WebView2 views sharing one browser process; nothing is bundled.
 
 mod downloads;
@@ -29,7 +29,7 @@ use wry::{
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
-const SHELL_ORIGIN: &str = "http://reeldesk.localhost";
+const SHELL_ORIGIN: &str = "http://rotmaxxing.localhost";
 const SITE_JS: &str = include_str!("../ui/site.js");
 
 const PAUSE_JS: &str = r#"document.querySelectorAll("video,audio").forEach(m=>{try{m.pause()}catch(e){}})"#;
@@ -52,7 +52,7 @@ const MEDIA_URL_JS: &str = r#"(() => {
   const visible = (el) => { const r = el.getBoundingClientRect();
     const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
     const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); return w * h; };
-  const cands = [...document.querySelectorAll('video, article')].filter(e => !e.closest('[data-reeldesk-hidden]'));
+  const cands = [...document.querySelectorAll('video, article')].filter(e => !e.closest('[data-rotmaxxing-hidden]'));
   let best = null, area = 0;
   for (const el of cands) { const a = visible(el); if (a > area) { area = a; best = el; } }
   if (!best) return null;
@@ -137,7 +137,7 @@ fn logical_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
 }
 
 /// Flags for the shared WebView2 browser. Every view in one environment must
-/// pass the same string. REELDESK_EXTRA_ARGS appends more (for benchmarking).
+/// pass the same string. ROTMAXXING_EXTRA_ARGS appends more (for benchmarking).
 ///
 /// BackForwardCache is off: it keeps the previous page alive in memory, which a
 /// feed app never needs. Low memory mode turns on Chromium's low-end-device
@@ -150,7 +150,7 @@ fn browser_args(low_memory: bool) -> String {
     if low_memory {
         a.push_str(" --enable-low-end-device-mode");
     }
-    if let Ok(extra) = std::env::var("REELDESK_EXTRA_ARGS") {
+    if let Ok(extra) = std::env::var("ROTMAXXING_EXTRA_ARGS") {
         a.push(' ');
         a.push_str(&extra);
     }
@@ -692,7 +692,7 @@ impl App {
                 let ok = win::confirm(
                     self.hwnd,
                     &format!("Sign out of {}?", p.name),
-                    &format!("This removes the {} cookies ReelDesk keeps on this computer.", p.name),
+                    &format!("This removes the {} cookies RotMaxxing keeps on this computer.", p.name),
                 );
                 if ok {
                     if let Ok(cookies) = self.shell.cookies_for_url(p.cookie_url) {
@@ -839,6 +839,7 @@ fn main() {
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
+    store::migrate_old_name();
     let cfg = store::config_dir();
     let settings = JsonFile::load(cfg.join("settings.json"), store::defaults());
     let usage = JsonFile::load(cfg.join("usage.json"), json!({ "days": {} }));
@@ -846,7 +847,7 @@ fn main() {
     let saved: Vec<downloads::Item> = serde_json::from_value(dl_file.data["items"].clone()).unwrap_or_default();
 
     let mut wb = WindowBuilder::new()
-        .with_title("ReelDesk")
+        .with_title("RotMaxxing")
         .with_min_inner_size(LogicalSize::new(720.0, 500.0))
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         .with_window_icon(Icon::from_rgba(icon::rgba(64), 64, 64).ok());
@@ -869,7 +870,7 @@ fn main() {
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
     let shell = WebViewBuilder::new_with_web_context(&mut ctx)
         .with_additional_browser_args(args.clone())
-        .with_custom_protocol("reeldesk".into(), |_, req| serve(req.uri().path()))
+        .with_custom_protocol("rotmaxxing".into(), |_, req| serve(req.uri().path()))
         .with_url(format!("{SHELL_ORIGIN}/index.html"))
         .with_bounds(logical_rect(0.0, 0.0, size.width, size.height))
         .with_background_color((15, 15, 18, 255))
@@ -888,7 +889,7 @@ fn main() {
 
     let dl_dir = match settings.str("downloadDir") {
         d if !d.is_empty() => PathBuf::from(d),
-        _ => std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Downloads").join("ReelDesk"),
+        _ => std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Downloads").join("RotMaxxing"),
     };
     let np = proxy.clone();
     let dl = downloads::Downloads::new(saved, store::data_dir().join("bin"), Arc::new(move || {

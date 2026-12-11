@@ -196,7 +196,7 @@ const MEDIA_URL_JS = `(() => {
   const visible = (el) => { const r = el.getBoundingClientRect();
     const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
     const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); return w * h; };
-  const cands = [...document.querySelectorAll('video, article')].filter(e => !e.closest('[data-reeldesk-hidden]'));
+  const cands = [...document.querySelectorAll('video, article')].filter(e => !e.closest('[data-rotmaxxing-hidden]'));
   let best = null, area = 0;
   for (const el of cands) { const a = visible(el); if (a > area) { area = a; best = el; } }
   if (!best) return null;
@@ -302,7 +302,7 @@ function buildMenu() {
   });
   const template = [
     {
-      label: 'ReelDesk',
+      label: 'RotMaxxing',
       submenu: [
         { label: 'TikTok', accelerator: 'CmdOrCtrl+1', click: act(() => showPage('tiktok')) },
         { label: 'Instagram', accelerator: 'CmdOrCtrl+2', click: act(() => showPage('instagram')) },
@@ -351,9 +351,9 @@ function buildMenu() {
 function createTray() {
   if (tray) return;
   tray = new Tray(appIcon(32));
-  tray.setToolTip('ReelDesk');
+  tray.setToolTip('RotMaxxing');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open ReelDesk', click: () => { win.show(); win.focus(); } },
+    { label: 'Open RotMaxxing', click: () => { win.show(); win.focus(); } },
     { type: 'separator' },
     { label: 'Quit', click: () => { quitting = true; app.quit(); } },
   ]));
@@ -369,7 +369,7 @@ function createWindow() {
     minWidth: 720,
     minHeight: 500,
     backgroundColor: '#0f0f12',
-    title: 'ReelDesk',
+    title: 'RotMaxxing',
     icon: appIcon(256),
     autoHideMenuBar: true,
     webPreferences: {
@@ -500,7 +500,7 @@ function registerIpc() {
       defaultId: 1,
       cancelId: 1,
       message: `Sign out of ${PLATFORMS[id].name}?`,
-      detail: 'This removes the cookies, cache and site data ReelDesk keeps for it.',
+      detail: 'This removes the cookies, cache and site data RotMaxxing keeps for it.',
     });
     if (r.response !== 0) return false;
     const ses = session.fromPartition(PLATFORMS[id].partition);
@@ -525,7 +525,7 @@ function registerIpc() {
 
 // ---- Startup ----------------------------------------------------------------
 
-app.setAppUserModelId('app.reeldesk.desktop');
+app.setAppUserModelId('app.rotmaxxing.desktop');
 app.userAgentFallback = cleanUserAgent(app.userAgentFallback);
 
 app.on('second-instance', () => {

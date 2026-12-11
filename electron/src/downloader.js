@@ -22,7 +22,7 @@ class Downloader extends EventEmitter {
     // Anything left running when the app last closed did not finish.
     for (const it of this.items) if (it.status === 'running' || it.status === 'queued') {
       it.status = 'error';
-      it.error = 'Interrupted when ReelDesk closed';
+      it.error = 'Interrupted when RotMaxxing closed';
     }
   }
 
@@ -127,7 +127,7 @@ class Downloader extends EventEmitter {
   }
 
   downloadDir() {
-    const dir = this.store.settings.data.downloadDir || path.join(require('electron').app.getPath('downloads'), 'ReelDesk');
+    const dir = this.store.settings.data.downloadDir || path.join(require('electron').app.getPath('downloads'), 'RotMaxxing');
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   }
@@ -241,7 +241,7 @@ class Downloader extends EventEmitter {
         c.value,
       ].join('\t'));
     }
-    const file = path.join(os.tmpdir(), `reeldesk-${crypto.randomBytes(8).toString('hex')}.txt`);
+    const file = path.join(os.tmpdir(), `rotmaxxing-${crypto.randomBytes(8).toString('hex')}.txt`);
     fs.writeFileSync(file, lines.join('\n') + '\n', { mode: 0o600 });
     return file;
   }

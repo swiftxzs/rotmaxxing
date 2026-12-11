@@ -1,4 +1,4 @@
-//! The two sites ReelDesk shows, the sign-in hosts they may pop up, and the
+//! The two sites RotMaxxing shows, the sign-in hosts they may pop up, and the
 //! ad/tracker requests it cancels.
 
 pub struct Platform {

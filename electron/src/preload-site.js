@@ -2,7 +2,7 @@
 // sponsored posts and the parts of each site the user turned off in Settings.
 const { ipcRenderer } = require('electron');
 
-const HIDDEN_ATTR = 'data-reeldesk-hidden';
+const HIDDEN_ATTR = 'data-rotmaxxing-hidden';
 const host = location.hostname;
 const site = /(^|\.)tiktok\.com$/.test(host) ? 'tiktok' : /(^|\.)instagram\.com$/.test(host) ? 'instagram' : null;
 
@@ -38,7 +38,7 @@ function applyCss() {
   if (!document.documentElement) return;
   if (!styleEl || !styleEl.isConnected) {
     styleEl = document.createElement('style');
-    styleEl.id = 'reeldesk-filters';
+    styleEl.id = 'rotmaxxing-filters';
     (document.head || document.documentElement).appendChild(styleEl);
   }
   styleEl.textContent = buildCss();

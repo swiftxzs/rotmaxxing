@@ -1,4 +1,4 @@
-// The two sites ReelDesk shows, and how to reach their pages.
+// The two sites RotMaxxing shows, and how to reach their pages.
 
 const enc = encodeURIComponent;
 
