@@ -498,17 +498,17 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   const postSound = () => [...document.querySelectorAll('audio, video')].filter((m) => m !== mirrorVideo && !m.paused)[0] || null;
   let mirrorVideo = null;
   window.__rdPhotoPipMirror = null;
-  window.__rdPhotoPip = async () => {
-    if (!currentMedia()) return 'none';
-    const W = 540, H = 960;
-    const canvas = document.createElement('canvas');
-    canvas.width = W; canvas.height = H;
-    const ctx = canvas.getContext('2d');
-    const v = document.createElement('video');
-    v.muted = true; v.playsInline = true; v.__rdMirror = true;
-    v.style.cssText = 'position:fixed;left:-10px;top:-10px;width:2px;height:2px;opacity:0;pointer-events:none';
-    document.documentElement.appendChild(v);
-    mirrorVideo = v;
+  // `from` is the video picture in picture is showing now: the mirror starts in
+  // its shape and fades from its last frame, so the switch is smooth.
+  window.__rdPhotoPip = async (from) => {
+    const first = currentMedia();
+    if (!first) return 'none';
+    // The canvas takes the shape of what it shows (portrait or landscape), and the
+    // picture-in-picture window follows the shape of the stream. A change of shape
+    // morphs over DUR ms while the old picture fades into the new one.
+    const MAX = 960, DUR = 350;
+    const sizeFor = (w, h) => { const k = MAX / Math.max(w, h); return [Math.round(w * k / 2) * 2, Math.round(h * k / 2) * 2]; };
+    const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
     const images = new Map();
     const loadImage = (src) => {
       let im = images.get(src);
@@ -519,32 +519,75 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       }
       return im;
     };
-    const fit = (w, h) => { const k = Math.min(W / w, H / h); return [(W - w * k) / 2, (H - h * k) / 2, w * k, h * k]; };
-    let timer = 0, lastPhoto = null;
+    const photoOf = (m) => loadImage(largest(m.photo) || m.photo.currentSrc || m.photo.src);
+    const dims = (el) => (el.tagName === 'VIDEO' ? [el.videoWidth, el.videoHeight] : [el.naturalWidth, el.naturalHeight]);
+    const ready = (el) => el && (el.tagName === 'VIDEO' ? el.videoWidth > 0 : el.complete && el.naturalWidth > 0);
+
+    let [W, H] = from && from.videoWidth ? sizeFor(from.videoWidth, from.videoHeight) : [540, 960];
+    if (!from) {
+      const el = first.video || photoOf(first);
+      if (ready(el)) [W, H] = sizeFor(...dims(el));
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    // The picture being faded out.
+    const prev = document.createElement('canvas');
+    let hasPrev = false;
+    if (from && from.videoWidth) { prev.width = W; prev.height = H; prev.getContext('2d').drawImage(from, 0, 0, W, H); hasPrev = true; }
+    const snapshot = () => { prev.width = W; prev.height = H; prev.getContext('2d').drawImage(canvas, 0, 0); hasPrev = true; };
+
+    let target = [W, H], morph = null, src = null, fadeFrom = hasPrev ? performance.now() : -1e9, settled = false, timer = 0;
+    const fitIn = (w, h) => { const k = Math.min(W / w, H / h); return [(W - w * k) / 2, (H - h * k) / 2, w * k, h * k]; };
+
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.__rdMirror = true;
+    v.style.cssText = 'position:fixed;left:-10px;top:-10px;width:2px;height:2px;opacity:0;pointer-events:none';
+    document.documentElement.appendChild(v);
+    mirrorVideo = v;
+    // Hand over to a video only once the mirror shows it, in its shape.
+    v.__rdShowing = (video) => src === video && !morph && performance.now() - fadeFrom >= DUR;
+
     const draw = () => {
+      const now = performance.now();
       const m = currentMedia(v);
-      let next = 300;
-      if (m && m.video) {
-        window.__rdPhotoPipMirror = m.video;
-        if (m.video.videoWidth) {
-          ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
-          ctx.drawImage(m.video, ...fit(m.video.videoWidth, m.video.videoHeight));
-        }
-        lastPhoto = null;
-        next = 33;
-      } else if (m && m.photo) {
-        window.__rdPhotoPipMirror = null;
-        const im = loadImage(largest(m.photo) || m.photo.currentSrc || m.photo.src);
-        if (im.complete && im.naturalWidth && im !== lastPhoto) {
-          ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
-          ctx.drawImage(im, ...fit(im.naturalWidth, im.naturalHeight));
-          lastPhoto = im;
-        }
+      let el = null;
+      if (m && m.video) { window.__rdPhotoPipMirror = m.video; if (ready(m.video)) el = m.video; }
+      else if (m && m.photo) { window.__rdPhotoPipMirror = null; const im = photoOf(m); if (ready(im)) el = im; }
+      if (el && el !== src) {
+        // A new picture: fade from what is shown now.
+        if (src) { snapshot(); fadeFrom = now; }
+        src = el; settled = false;
       }
-      timer = setTimeout(draw, next);
+      if (src) {
+        const [tw, th] = sizeFor(...dims(src));
+        if (tw !== target[0] || th !== target[1]) { target = [tw, th]; morph = { w: W, h: H, t: now }; settled = false; }
+      }
+      if (morph) {
+        const e = ease(Math.min(1, (now - morph.t) / DUR));
+        const nw = Math.round((morph.w + (target[0] - morph.w) * e) / 2) * 2;
+        const nh = Math.round((morph.h + (target[1] - morph.h) * e) / 2) * 2;
+        if (nw !== W || nh !== H) { W = canvas.width = nw; H = canvas.height = nh; }
+        if (e >= 1) morph = null;
+      }
+      const fade = Math.min(1, (now - fadeFrom) / DUR);
+      const moving = !!morph || fade < 1;
+      const live = src && src.tagName === 'VIDEO';
+      if (moving || live || !settled) {
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+        if (hasPrev && fade < 1) ctx.drawImage(prev, ...fitIn(prev.width, prev.height));
+        if (src) {
+          ctx.globalAlpha = hasPrev && fade < 1 ? ease(fade) : 1;
+          ctx.drawImage(src, ...fitIn(...dims(src)));
+          ctx.globalAlpha = 1;
+        }
+        settled = !moving && !!src;
+      }
+      timer = setTimeout(draw, moving ? 16 : live ? 33 : 300);
     };
     draw();
-    v.srcObject = canvas.captureStream(30);
+    v.srcObject = canvas.captureStream(60);
     // The window's play/pause button controls the post's sound.
     let sound = null;
     v.addEventListener('pause', () => { if (!document.pictureInPictureElement) return; sound = postSound(); if (sound) sound.pause(); });
@@ -562,14 +605,25 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   };
   // TikTok's player takes picture in picture over for each video it plays. When
   // the post on screen turns into a photo post, it goes back to the photo mirror
-  // (a page may switch what an open picture-in-picture window shows).
+  // (a page may switch what an open picture-in-picture window shows), and a video
+  // goes back to the normal picture in picture once the mirror has morphed to it.
   if (site === 'tiktok') {
+    let switching = false;
     setInterval(() => {
       const p = document.pictureInPictureElement;
-      if (!p || p.__rdMirror) return;
-      const m = currentMedia();
-      if (m && m.photo) window.__rdPhotoPip().catch(() => {});
-    }, 700);
+      if (!p || switching) return;
+      const m = currentMedia(mirrorVideo);
+      if (!m) return;
+      if (!p.__rdMirror && m.photo) {
+        switching = true;
+        window.__rdPhotoPip(p).catch(() => {}).finally(() => { switching = false; });
+      }
+      if (p.__rdMirror && m.video && p.__rdShowing && p.__rdShowing(m.video)) {
+        m.video.disablePictureInPicture = false;
+        m.video.removeAttribute('disablepictureinpicture');
+        m.video.requestPictureInPicture().catch(() => {});
+      }
+    }, 250);
   }
   // The sites set their own media handlers as videos change, so ours are put
   // back whenever a video starts while picture in picture is open.

@@ -1,20 +1,13 @@
 <p align="center">
-  <img src="assets/logo.png" alt="RotMaxxing logo" width="160">
+  <img src="assets/logo.png" alt="RotMaxxing logo" width="150">
 </p>
 
 <h1 align="center">RotMaxxing</h1>
 
 <p align="center">
-  TikTok and Instagram in one light desktop window for Windows.<br>
-  No ads, no tracking, no sponsored posts. Auto next, downloads and screen time limits built in.<br>
-  One ~1 MB exe, written in Rust on Windows' built-in WebView2.
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6" alt="Windows">
-  <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20WebView2-B7410E" alt="Rust and WebView2">
-  <img src="https://img.shields.io/badge/exe-~1%20MB-success" alt="exe size">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+  <b>TikTok and Instagram, without the junk.</b><br>
+  A tiny Windows app that plays both feeds with no ads, no sponsored posts and no tracking,<br>
+  and adds what the sites leave out: one-click downloads, picture in picture, auto next and screen time.
 </p>
 
 <p align="center">
@@ -24,102 +17,138 @@
 </p>
 
 <p align="center">
-  <img src="docs/settings.png" alt="RotMaxxing settings" width="900">
+  <img src="https://img.shields.io/badge/exe-~1%20MB-success" alt="exe size">
+  <img src="https://img.shields.io/badge/written%20in-Rust-B7410E" alt="Rust">
+  <img src="https://img.shields.io/badge/ads%20%26%20trackers-blocked-ff0050" alt="ads and trackers blocked">
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
 </p>
 
-## Why
+<p align="center">
+  <img src="docs/settings.png" alt="RotMaxxing with its settings open" width="900">
+</p>
 
-I wanted TikTok and Instagram on my desktop without keeping browser tabs open,
-without ads, sponsored posts or tracking, and without a 300 MB Electron app sitting in memory.
-RotMaxxing shows the real websites, so sign-in and everything else works as
-usual, and adds what the sites don't have on top.
+---
 
-Inspired by [Stream Tube](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop),
-which does the same for YouTube.
+## At a glance
 
-## Features
+| | |
+| --- | --- |
+| 🧹 **Clean feeds** | Ads are removed before they load, sponsored posts are skipped or hidden, telemetry and trackers are blocked |
+| ⬇️ **Save anything** | A download button on every post: videos, reels, photos, whole carousels and TikTok photo slideshows |
+| 🖼️ **Picture in picture** | Any video, or a TikTok photo post, floats above your other windows with next/previous buttons |
+| ⏭️ **Auto next** | Optional: when a video ends, the next post starts on its own |
+| ⏳ **Screen time** | Daily totals per app, a 7-day chart and an optional daily limit |
+| 🪶 **Tiny** | A ~1 MB exe on Windows' built-in browser engine; hidden apps sleep or close to give memory back |
 
-**Auto next**
-- When a video or reel ends, the next post starts on its own, in the feed or in picture
-  in picture. Off by default; turn it on in **Settings → General → Auto next**
+## Watching
 
-**No ads, no tracking**
-- Ad, pixel and analytics requests are cancelled before they load
-- The sites' own telemetry is blocked too: TikTok's event logging (every view, scroll and tap)
-  and performance monitoring, Instagram's logging and metrics beacons, and Instagram passing
-  your sign-in on to Facebook
-- Common third-party ad and tracking networks (Google ads and analytics, Meta pixel, Criteo,
-  Taboola, Amazon ads and others) are blocked everywhere
-- Only tracking is blocked: the feeds, videos and the sites' security checks still load, so
-  both sites work as usual
-- Sponsored posts are hidden from both feeds. TikTok ads are taken out of the feed before
-  they load, so they never play
-- A shield in the bottom bar counts what was blocked
+- **One window, two apps.** TikTok and Instagram sit one click apart in a slim bar along the
+  bottom, so the feeds get almost the whole window. Each keeps its own sign-in on your computer.
+- **Picture in picture.** Press the PiP button (or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>) and
+  the video keeps playing in a small floating window. Its next and previous buttons move to the
+  next post without leaving it.
+- **Photo posts in picture in picture too.** On a TikTok photo post, the floating window shows
+  the photo the slideshow is on and follows it. When the next post has a different shape
+  (portrait, square, landscape), the window morphs to it with a short animation.
+- **Auto next** (off until you turn it on in Settings). When a video or reel ends, the feed moves
+  on to the next post, in the window or in picture in picture.
+- **Search bar** for searches, `@usernames` or pasted links, plus a *For you / Following* switch to
+  jump straight to the chronological feed.
+- Back, forward, zoom and full screen; links to other sites open in your normal browser.
+- One taskbar button for everything, picture in picture included.
 
-**Less noise** (each one can be turned on or off)
+## Clean feeds
+
+**Ads**
+- Ad requests are cancelled before they load.
+- TikTok ads are taken out of the feed data itself, so an ad video is never downloaded or played.
+- Sponsored posts on Instagram are hidden; anything TikTok marks as sponsored only on screen
+  is skipped automatically.
+
+**Tracking**
+- TikTok's event logging (every view, scroll and tap) and its performance monitoring are blocked.
+- Instagram's logging and metrics beacons are blocked, and so is Instagram passing your sign-in
+  on to Facebook.
+- Common ad and tracking networks are blocked everywhere: Google ads and analytics, the Meta
+  pixel, Criteo, Taboola, Amazon ads and others.
+- Only tracking is blocked: feeds, videos and the sites' security checks still load, so both
+  sites work as usual. A shield in the bottom bar counts what was stopped.
+
+**Less noise** (each one is a switch in Settings)
 - Hide suggested posts, the Reels tab and Explore on Instagram
 - Hide LIVE and Shop on TikTok
 - Hide like, view and follower counts
-- Grayscale mode, to make endless scrolling a little less gripping
-- A *For you / Following* switch to jump straight to the chronological feed
+- Grayscale, to make endless scrolling a little less gripping
 
-**Screen time**
-- Time spent today on each app in the bottom bar, and a 7-day chart
-- An optional daily limit that pauses the app when you reach it
+## Saving posts
 
-**Downloads**
-- A **download button on every post and video**: under Share in TikTok's feed, after Save
-  in TikTok's full-screen viewer, and on the top-right of the picture or video on
-  Instagram. One click saves it.
-- **Videos** in the best quality, through [yt-dlp](https://github.com/yt-dlp/yt-dlp)
-  with your signed-in session, so private and login-only posts work
-- **Pictures** at full size: Instagram photos and whole carousels, TikTok photo posts
-- Or press <kbd>Ctrl</kbd>+<kbd>D</kbd> on whatever is on screen, or paste a link
-- Saved to `Downloads\RotMaxxing` (changeable in Settings) as
-  `author - post id.ext`
-- yt-dlp is set up automatically on your first video download; it's kept only
-  if its SHA-256 matches the published checksum
+- A **download button on every post**: under Share in TikTok's feed, after Save in TikTok's
+  full-screen viewer, and in the top-right corner of Instagram posts.
+- **Videos and reels** in the best quality, through [yt-dlp](https://github.com/yt-dlp/yt-dlp), with
+  your sign-in so private and login-only posts work.
+- **Pictures** at full size: single photos, whole Instagram carousels and TikTok photo slideshows.
+- <kbd>Ctrl</kbd>+<kbd>D</kbd> saves whatever is on screen, or paste a link on the Downloads page.
+- Files land in `Downloads\RotMaxxing` (changeable) as `author - post id.ext`.
+- yt-dlp is set up on your first video download and kept only if its SHA-256 matches the
+  published checksum.
 
-**Everything else**
-- Both apps one click apart in a slim bottom bar, so the sites get almost the whole window,
-  each with its own sign-in kept on your computer
-- Picture in picture for any video, with next and previous buttons to skip to another post
-  without leaving it. Works on TikTok photo posts too: the floating window shows the photo
-  the slideshow is on. It carries the RotMaxxing icon and shares the app's taskbar button
-- Full screen, zoom, back and forward
-- A search bar that takes searches, `@usernames` or links
-- Links to other websites open in your normal browser
+## Screen time
 
-## Light on memory and CPU
+- Time spent today on each app, always visible in the bottom bar.
+- A 7-day chart in Settings.
+- An optional daily limit: when it's reached, RotMaxxing pauses and asks whether you're done or
+  want five more minutes.
 
-The pages themselves (TikTok's video feed above all) use most of the memory
-in any app; RotMaxxing's own process uses about 4 MB. What it does about the rest:
+## Small and light
 
-- **One browser engine for everything.** The app's UI and both sites share a
-  single WebView2 environment, and nothing is bundled.
-- **Lazy loading.** Instagram isn't loaded until you open it (and the reverse).
-- **Low memory mode** (on by default). Runs WebView2 in Chromium's
-  low-end-device mode: smaller caches and GPU budgets. About 80 MB less on TikTok.
-- **Close the hidden app after 10 minutes** (adjustable). Its whole process
-  goes away and it reloads when you switch back. Saves 70–120 MB.
-- **Sleep the hidden app.** Pauses its videos and suspends it, so it uses no
-  CPU in the background.
-- **Minimized = low memory**, while audio keeps playing.
-- **Cheap filters.** The sponsored-post filter only reads content added since
-  its last pass; ad blocking only inspects requests that match the blocklist.
-- **Ads never load.** TikTok ads are taken out of the feed data, so no ad video
-  is ever downloaded or played.
+RotMaxxing uses the WebView2 engine that ships with Windows instead of bundling a browser, so
+the whole app is a ~1 MB exe and its own process uses about 4 MB. The pages themselves use most
+of the memory, and RotMaxxing keeps that down:
 
-Measured on Windows 11 (private memory of all processes, CPU used over 15 s):
+| Setting | What it does |
+| --- | --- |
+| Sleep the app you're not looking at | Pauses and suspends the hidden app, so it uses no CPU |
+| Close the app you're not looking at after 10 min | Frees 70–120 MB; it reloads when you switch back |
+| Low memory mode | Smaller browser caches, about 80 MB less on TikTok |
+| Minimized | Runs in low-memory mode while audio keeps playing |
 
-| | First build | Now |
-| --- | --- | --- |
-| Instagram open | 371–417 MB, 6.2 s CPU | 345 MB, 1.5–2.8 s CPU |
-| TikTok Explore open | 700–780 MB, 8.6 s CPU | 674–851 MB*, 3.7–6.3 s CPU |
-| Both open, hidden one closed | — | 70–120 MB less than keeping it |
-| Size on disk | — | ~1 MB exe including its icon (the Electron version's runtime is 326 MB) |
+Instagram isn't loaded until you open it, and the other way round. Measured on Windows 11, all
+processes together: Instagram open uses about 345 MB, and TikTok's Explore page 670–850 MB
+(TikTok varies with the videos it serves).
 
-\* TikTok varies by about ±100 MB between runs depending on which videos it serves.
+## Your data
+
+Nothing leaves your computer except the normal traffic to TikTok and Instagram.
+
+| What | Where |
+| --- | --- |
+| Settings, screen time, download history | `%APPDATA%\RotMaxxing` |
+| Sign-ins and site data | `%LOCALAPPDATA%\RotMaxxing` |
+| Downloads | `Downloads\RotMaxxing`, or the folder you choose |
+
+Uninstalling keeps your sign-ins and settings, so reinstalling picks up where you left off.
+**Settings → Accounts** signs you out of either site.
+
+## Install
+
+**Installer (recommended)**
+
+1. **[Download RotMaxxing-x64.msi](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-x64.msi)** and open it.
+2. Click *Next*, accept the MIT license and click *Install*. It installs just for you, so there's
+   no admin prompt. Tick *Launch RotMaxxing* at the end.
+3. You get a Start menu entry and a desktop shortcut. Newer versions install over the old one;
+   uninstall any time from **Settings → Apps → Installed apps**.
+
+**Portable:** [RotMaxxing.exe](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe)
+runs from wherever you save it (or get the [.zip](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip)
+if your browser blocks .exe files).
+
+The files aren't code-signed yet, so Windows may say *"Windows protected your PC"* the first
+time: click **More info → Run anyway**. Each [release](https://github.com/swiftxzs/rotmaxxing/releases)
+lists the files' SHA-256, which you can compare with `Get-FileHash .\RotMaxxing.exe`.
+
+WebView2 comes with Windows 11. On Windows 10, install the
+[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if the app doesn't start.
 
 ## Keyboard shortcuts
 
@@ -135,35 +164,27 @@ Measured on Windows 11 (private memory of all processes, CPU used over 15 s):
 | <kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd> | Zoom |
 | <kbd>F11</kbd> | Full screen |
 
-## Download
+## Questions
 
-**Installer (recommended)**
+**Why does Task Manager show "Microsoft Edge WebView2" next to RotMaxxing?**
+That's the browser engine RotMaxxing runs on. Newer Windows 11 versions list it as its own group;
+Windows decides that, and the entries inside are labelled *WebView2: TikTok…* or *…RotMaxxing*.
 
-1. **[Download RotMaxxing-x64.msi](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-x64.msi)** and open it.
-2. Click through the setup: *Next* → accept the MIT license → *Install*. It installs just for
-   you, so there's no admin prompt. Tick *Launch RotMaxxing* at the end to open it.
-3. You get a Start menu entry and a desktop shortcut. Uninstall any time from
-   **Settings → Apps → Installed apps**. Installing a newer version replaces the old one.
+**Why does picture in picture show "tiktok.com" in the corner?**
+The browser engine draws the site's address there and doesn't let apps change it.
 
-**Portable**: [RotMaxxing.exe](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe) runs from wherever you save it, no setup at all
-(or the [.zip](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip) if your browser blocks .exe files).
+**Is this against TikTok's or Instagram's rules?**
+RotMaxxing shows their real websites in a window. It doesn't use private APIs, scrape accounts or
+automate anything; their terms of service still apply, and you should only download what you
+have the right to save.
 
-Either way, Windows may show *"Windows protected your PC"* the first time because the files
-aren't code-signed. Click **More info** → **Run anyway**. Uninstalling keeps your sign-ins and
-settings, so reinstalling picks up where you left off.
+**Mac or Linux?**
+Not yet. Ad blocking, sleeping hidden apps and picture in picture call Windows and WebView2
+directly.
 
-Needs WebView2, which comes with Windows 11. On Windows 10, install the
-[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) first if it doesn't start.
+## Build it yourself
 
-Want to check the file? Each [release](https://github.com/swiftxzs/rotmaxxing/releases)
-lists its SHA-256; compare it with `Get-FileHash .\RotMaxxing.exe` in PowerShell.
-Or build it yourself from source below.
-
-## Build and run
-
-Needs [Rust](https://rustup.rs) with the MSVC toolchain. WebView2 comes with
-Windows 11 (on Windows 10, install the
-[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)).
+You need [Rust](https://rustup.rs) with the MSVC toolchain.
 
 ```powershell
 cargo build --release
@@ -173,10 +194,9 @@ cargo build --release
 .\target\release\rotmaxxing.exe
 ```
 
-`rotmaxxing.exe --start=instagram` opens on Instagram instead of the start page
-set in Settings.
+`rotmaxxing.exe --start=instagram` opens on Instagram instead of the start page set in Settings.
 
-To build the installer too, install the [WiX Toolset](https://wixtoolset.org/) 5
+For the installer, add the [WiX Toolset](https://wixtoolset.org/) 5
 (`dotnet tool install --global wix --version 5.0.2`, then
 `wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2`) and run:
 
@@ -186,50 +206,45 @@ To build the installer too, install the [WiX Toolset](https://wixtoolset.org/) 5
 
 It writes `dist\RotMaxxing-<version>-x64.msi`.
 
-## How it works
+### How it's put together
 
-RotMaxxing is one window with three WebView2 views: the app's own UI (bottom
-bar, settings and downloads pages, served from inside the exe) and one view
-per site, created the first time you open it. It uses
-[wry](https://github.com/tauri-apps/wry) and [tao](https://github.com/tauri-apps/tao)
-(the window and webview libraries behind Tauri) directly, plus
-[webview2-com](https://github.com/wravery/webview2-rs) for the WebView2 features
-wry doesn't expose: request blocking, suspending hidden views, and full-screen video.
+One window holds three WebView2 views that share one browser engine: the app's own UI (bottom
+bar, Settings and Downloads, served from inside the exe) and one view per site, created the
+first time you open it. Windowing and views come from [tao](https://github.com/tauri-apps/tao)
+and [wry](https://github.com/tauri-apps/wry); [webview2-com](https://github.com/wravery/webview2-rs)
+covers what they don't, such as request blocking and suspending hidden views.
 
-| Path | What it does |
+| Path | What's in it |
 | --- | --- |
-| `src/main.rs` | Window, views, page switching, sleep/close of hidden apps, messages from the UI, screen time |
-| `src/win.rs` | WebView2 and Windows calls: request blocking, full screen, suspend/resume, the picture-in-picture icon, dialogs |
-| `src/downloads.rs` | Download queue: videos through yt-dlp (with cookies for signed-in downloads), pictures with curl, fetching yt-dlp with checksum check |
-| `src/platforms.rs` | Site URLs, sign-in hosts, and the ad, telemetry and tracker blocklist (with tests) |
+| `src/main.rs` | The window and views, switching and sleeping apps, messages from the UI, screen time |
+| `src/win.rs` | Windows and WebView2 calls: request blocking, full screen, suspend/resume, the taskbar ID and picture-in-picture icon |
+| `src/platforms.rs` | Site addresses, sign-in hosts and the ad, telemetry and tracker blocklist (with tests) |
+| `src/downloads.rs` | The download queue: yt-dlp for videos, curl for pictures, and the checksum-checked yt-dlp setup |
 | `src/store.rs` | Settings, screen time and download history as JSON |
-| `ui/` | The app's UI, and `site.js`, injected into both sites: filters, removing ads from TikTok's feed, auto next, picture-in-picture skip buttons, download buttons |
-| `assets/` | The logo, and the app icon built from it |
-| `installer/` | The .msi installer (WiX): per-user install, shortcuts, upgrades, uninstall |
-| `electron/` | The first version, built on Electron, kept for comparison |
-
-Your data stays on your computer: settings, screen time and download history in
-`%APPDATA%\RotMaxxing`, sign-ins and site data in `%LOCALAPPDATA%\RotMaxxing`.
+| `ui/` | The app's UI, and `site.js`, which runs inside both sites: filters, feed ad removal, auto next, picture in picture, download buttons |
+| `assets/` | The logo and the app icon |
+| `installer/` | The per-user .msi (WiX): shortcuts, upgrades, uninstall |
+| `electron/` | An early Electron prototype, kept for size comparison |
 
 ## Known limits
 
-- Windows only: the ad blocking and sleep features call WebView2 directly.
-- In Task Manager, newer versions of Windows 11 list the browser engine as its own
-  **Microsoft Edge WebView2** group next to RotMaxxing instead of inside it. Windows decides
-  this grouping and WebView2 has no setting for it; the entries inside are labelled
-  *WebView2: TikTok…* or *…RotMaxxing*. Avoiding it would mean bundling a 150+ MB private copy
-  of the engine, which would lose Windows' automatic security updates for it.
-- Picture in picture shows the site's address (*tiktok.com*, *instagram.com*) in its corner;
-  the browser engine draws it and it can't be changed.
-- The sponsored and suggested filters match English labels plus a few common
-  translations. If TikTok or Instagram change their pages, the selectors in
-  `ui/site.js` may need updating.
+- Windows only, for now.
+- The sponsored and suggested filters read the sites' labels in English and several other
+  languages. When TikTok or Instagram change their pages, `ui/site.js` may need an update:
+  please open an issue with a screenshot.
+- Picture in picture keeps the window's height when the shape changes, so a landscape post opens
+  wide; resize it like any window.
+
+## Credits
+
+The idea of a focused desktop app for a video site came from
+[Stream Tube](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop), a YouTube client.
+Downloads are powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 
 ## Disclaimer
 
-RotMaxxing is not affiliated with, endorsed by or connected to TikTok, ByteDance,
-Instagram or Meta. It displays their websites; their terms of service apply.
-Download only content you have the right to save.
+RotMaxxing is not affiliated with, endorsed by or connected to TikTok, ByteDance, Instagram or
+Meta. It displays their websites, and their terms of service apply.
 
 ## License
 
