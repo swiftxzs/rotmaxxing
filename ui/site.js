@@ -486,7 +486,9 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   function currentMedia(skipEl) {
     const photos = [...document.querySelectorAll('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]')];
     const videos = [...document.querySelectorAll('video')].filter((v) => v.readyState > 0 && v !== skipEl);
-    const best = [...photos, ...videos].map((el) => [el, onScreen(el)]).filter(([, a]) => a > 20000).sort((a, b) => b[1] - a[1])[0];
+    // Leftovers TikTok hid (invisible but still laid out) don't count.
+    const shown = (el) => !el.checkVisibility || el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const best = [...photos, ...videos].filter(shown).map((el) => [el, onScreen(el)]).filter(([, a]) => a > 20000).sort((a, b) => b[1] - a[1])[0];
     if (!best) return null;
     const el = best[0];
     if (el.tagName === 'VIDEO') return { video: el };
@@ -554,8 +556,14 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     document.documentElement.appendChild(v);
     mirrorVideo = v;
 
+    // A frame that fails (a picture in a bad state, say) must not stop the loop:
+    // the window would freeze on the last picture until the page reloads.
     const frame = () => {
       if (stopped) return;
+      v.__rdLastFrame = performance.now();
+      try { drawFrame(); } catch (e) { morph = null; schedule(100); }
+    };
+    const drawFrame = () => {
       const now = performance.now();
       const m = currentMedia(v);
       let el = null;
@@ -609,6 +617,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       if (!wait && !document.hidden) raf = requestAnimationFrame(frame);
       else timer = setTimeout(frame, wait || 16);
     };
+    v.__rdKick = () => { cancelAnimationFrame(raf); clearTimeout(timer); frame(); };
     frame();
     v.srcObject = canvas.captureStream(60);
     // The window's play/pause button controls the post's sound.
@@ -622,8 +631,19 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       v.remove();
       if (mirrorVideo === v) { mirrorVideo = null; window.__rdPhotoPipMirror = null; window.__rdPipWindow = null; }
     }, { once: true });
-    await v.play();
-    window.__rdPipWindow = await v.requestPictureInPicture();
+    try {
+      await v.play();
+      window.__rdPipWindow = await v.requestPictureInPicture();
+    } catch (e) {
+      // Didn't get into picture in picture: don't leave it running.
+      stopped = true;
+      cancelAnimationFrame(raf); clearTimeout(timer);
+      v.srcObject.getTracks().forEach((t) => t.stop());
+      v.remove();
+      if (mirrorVideo === v) { mirrorVideo = null; window.__rdPhotoPipMirror = null; }
+      throw e;
+    }
+    bindPipButtons();
     return 'ok';
   };
   if (site === 'tiktok') {
@@ -635,23 +655,48 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       if (p && p.__rdMirror && this !== p && window.__rdPipWindow) return Promise.resolve(window.__rdPipWindow);
       return nativePip.call(this);
     };
-    // If a video got into picture in picture anyway, the mirror takes over from it.
-    let switching = false;
+    // If a video got into picture in picture anyway, the mirror takes over from
+    // it. If that fails, picture in picture at least follows to the post on
+    // screen. And a mirror whose drawing stopped is started again.
+    let switching = false, failures = 0;
     setInterval(() => {
       const p = document.pictureInPictureElement;
-      if (!p || p.__rdMirror || switching || !currentMedia()) return;
+      if (!p || switching) return;
+      if (p.__rdMirror) {
+        if (!document.hidden && performance.now() - (p.__rdLastFrame || 0) > 1500 && p.__rdKick) p.__rdKick();
+        return;
+      }
+      const m = currentMedia();
+      if (!m) return;
+      if (failures >= 3) {
+        if (m.video && m.video !== p) nativePip.call(m.video).catch(() => {});
+        return;
+      }
       switching = true;
-      window.__rdPhotoPip(p).catch(() => {}).finally(() => { switching = false; });
+      window.__rdPhotoPip(p)
+        .then(() => { failures = 0; })
+        .catch(() => { failures++; })
+        .finally(() => { switching = false; });
     }, 250);
+    // A new picture in picture (the viewer opened it) starts with a clean slate.
+    document.addEventListener('enterpictureinpicture', (e) => { if (e.target.__rdMirror) failures = 0; }, true);
   }
   // The sites set their own media handlers as videos change, so ours are put
   // back whenever a video starts while picture in picture is open.
+  const setHandler = navigator.mediaSession ? navigator.mediaSession.setActionHandler.bind(navigator.mediaSession) : null;
   function bindPipButtons() {
-    if (!navigator.mediaSession) return;
+    if (!setHandler) return;
     try {
-      navigator.mediaSession.setActionHandler('nexttrack', () => skip(1));
-      navigator.mediaSession.setActionHandler('previoustrack', () => skip(-1));
+      setHandler('nexttrack', () => skip(1));
+      setHandler('previoustrack', () => skip(-1));
     } catch (e) { /* not supported */ }
+  }
+  // While picture in picture is open the site can't take next/previous over.
+  if (setHandler) {
+    navigator.mediaSession.setActionHandler = (action, handler) => {
+      if (document.pictureInPictureElement && (action === 'nexttrack' || action === 'previoustrack')) return;
+      return setHandler(action, handler);
+    };
   }
   document.addEventListener('enterpictureinpicture', bindPipButtons, true);
 

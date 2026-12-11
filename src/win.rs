@@ -206,13 +206,15 @@ struct PipSize {
     right: bool,
     bottom: bool,
     corner: (i32, i32),
+    /// The window's shape (width / height) when last placed or pinned.
+    aspect: f64,
     sizing: bool,
     /// When the window was first seen (event time, ms): while it opens the
     /// browser sizes it in several steps, and the last of them is what's kept.
     since: u32,
 }
 static PIP: std::sync::Mutex<PipSize> =
-    std::sync::Mutex::new(PipSize { hwnd: 0, area: 0.0, right: false, bottom: false, corner: (0, 0), sizing: false, since: 0 });
+    std::sync::Mutex::new(PipSize { hwnd: 0, area: 0.0, right: false, bottom: false, corner: (0, 0), aspect: 0.0, sizing: false, since: 0 });
 /// When the page last sent a frame's shape (ms since the app started): while
 /// the shape animates, the window is placed from those frames.
 static PIP_SHAPE_AT: AtomicU64 = AtomicU64::new(0);
@@ -250,12 +252,13 @@ pub fn pip_shape(w: f64, h: f64) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let Ok(p) = PIP.lock() else { return };
+    let Ok(mut p) = PIP.lock() else { return };
     if p.hwnd == 0 || p.sizing {
         return;
     }
     let hwnd = HWND(p.hwnd as _);
     let target = pip_target(&p, hwnd, w / h);
+    p.aspect = target.2 as f64 / target.3 as f64;
     drop(p);
     PIP_SHAPE_AT.store(app_ms(), Ordering::SeqCst);
     pip_place(hwnd, target);
@@ -302,6 +305,7 @@ unsafe extern "system" fn on_pip_moved(
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let work = if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() { mi.rcWork } else { r };
             p.area = (w * h) as f64;
+            p.aspect = w as f64 / h as f64;
             p.right = (r.left + r.right) / 2 > (work.left + work.right) / 2;
             p.bottom = (r.top + r.bottom) / 2 > (work.top + work.bottom) / 2;
             p.corner = (if p.right { r.right } else { r.left }, if p.bottom { r.bottom } else { r.top });
@@ -323,7 +327,14 @@ unsafe extern "system" fn on_pip_moved(
             pin(&mut p);
             return;
         }
-        if p.sizing || time.wrapping_sub(p.since) < 250 {
+        // The user is dragging or resizing it (a mouse button is down; the
+        // browser doesn't always report its own resizing as a move/size loop):
+        // whatever they make it is the new size and place.
+        let mouse_down = {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+            GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0
+        };
+        if mouse_down || p.sizing || time.wrapping_sub(p.since) < 250 {
             if !p.sizing {
                 pin(&mut p);
             }
@@ -333,7 +344,15 @@ unsafe extern "system" fn on_pip_moved(
         if app_ms().saturating_sub(PIP_SHAPE_AT.load(Ordering::SeqCst)) < 150 {
             return;
         }
-        let target = pip_target(&p, hwnd, w as f64 / h as f64);
+        // Only a new video shape is the browser's doing; anything else (the user
+        // moving it, the system) is left alone and becomes the size to keep.
+        let aspect = w as f64 / h as f64;
+        if p.aspect > 0.0 && (aspect / p.aspect - 1.0).abs() < 0.01 {
+            pin(&mut p);
+            return;
+        }
+        p.aspect = aspect;
+        let target = pip_target(&p, hwnd, aspect);
         drop(p);
         let (x, y, tw, th) = target;
         if (tw - w).abs() <= 2 && (th - h).abs() <= 2 && (x - r.left).abs() <= 2 && (y - r.top).abs() <= 2 {
