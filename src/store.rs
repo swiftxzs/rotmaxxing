@@ -15,7 +15,7 @@ pub fn defaults() -> Value {
             "hideShop": true,
             "hideCounts": false,
             "grayscale": false,
-            "autoNext": true
+            "autoAdvance": false
         },
         "blockTrackers": true,
         "pauseOnSwitch": true,

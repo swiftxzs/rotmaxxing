@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="RotMaxxing logo" width="160">
+</p>
+
 <h1 align="center">RotMaxxing</h1>
 
 <p align="center">
@@ -37,7 +41,7 @@ which does the same for YouTube.
 
 **Auto next**
 - When a video or reel ends, the next post starts on its own, in the feed or in picture
-  in picture. On by default; turn it off in **Settings → General → Auto next**
+  in picture. Off by default; turn it on in **Settings → General → Auto next**
 
 **No ads, no tracking**
 - Ad, pixel and analytics requests are cancelled before they load
@@ -199,6 +203,7 @@ wry doesn't expose: request blocking, suspending hidden views, and full-screen v
 | `src/platforms.rs` | Site URLs, sign-in hosts, and the ad, telemetry and tracker blocklist (with tests) |
 | `src/store.rs` | Settings, screen time and download history as JSON |
 | `ui/` | The app's UI, and `site.js`, injected into both sites: filters, removing ads from TikTok's feed, auto next, picture-in-picture skip buttons, download buttons |
+| `assets/` | The logo, and the app icon built from it |
 | `installer/` | The .msi installer (WiX): per-user install, shortcuts, upgrades, uninstall |
 | `electron/` | The first version, built on Electron, kept for comparison |
 

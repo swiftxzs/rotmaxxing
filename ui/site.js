@@ -487,7 +487,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   // Both sites loop their videos, so "ended" rarely fires: a jump from the last
   // moment back to the start counts as an end too, unless the viewer seeked.
   // Only the video being watched (playing, mostly on screen, or in picture in
-  // picture) counts. On by default; switched off in Settings.
+  // picture) counts. Off by default; switched on in Settings.
   const watched = (v) => {
     if (v === document.pictureInPictureElement) return true;
     if (v.paused || document.hidden) return false;
@@ -497,7 +497,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   };
   let lastAuto = 0;
   function videoEnded(v) {
-    if (filters.autoNext === false || !watched(v) || Date.now() - lastAuto < 2500) return;
+    if (!filters.autoAdvance || !watched(v) || Date.now() - lastAuto < 2500) return;
     lastAuto = Date.now();
     skip(1);
   }

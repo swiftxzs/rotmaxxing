@@ -3,7 +3,6 @@
 //! are WebView2 views sharing one browser process; nothing is bundled.
 
 mod downloads;
-mod icon;
 mod platforms;
 mod store;
 mod win;
@@ -21,7 +20,7 @@ use store::JsonFile;
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::platform::windows::WindowExtWindows;
+use tao::platform::windows::{IconExtWindows, WindowExtWindows};
 use tao::window::{Fullscreen, Icon, Window, WindowBuilder};
 use wry::http::Response;
 use wry::{
@@ -877,7 +876,7 @@ fn main() {
         .with_title("RotMaxxing")
         .with_min_inner_size(LogicalSize::new(720.0, 500.0))
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
-        .with_window_icon(Icon::from_rgba(icon::rgba(64), 64, 64).ok());
+        .with_window_icon(Icon::from_resource(1, None).ok()); // the logo embedded in the exe
     let w = settings.get("window");
     if let (Some(width), Some(height)) = (w["width"].as_f64(), w["height"].as_f64()) {
         wb = wb.with_inner_size(LogicalSize::new(width, height));
