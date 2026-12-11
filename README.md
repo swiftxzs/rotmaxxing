@@ -14,7 +14,7 @@
   · <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe">Portable .exe</a>
   · <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip">.zip</a>
   · <a href="https://github.com/swiftxzs/rotmaxxing/releases">Releases</a><br>
-  <sub>Windows 10/11 (64-bit) · ~2 MB · Per-user install (no admin required)</sub>
+  <sub>Windows 10/11 (64-bit) · ~3 MB portable exe · Per-user install (no admin required)</sub>
 </p>
 
 <p align="center">
@@ -26,15 +26,15 @@
 - **Single window, bottom bar:** Switch between TikTok and Instagram from one compact bar that adapts to each site's theme colour. Includes a search/URL bar (`@username`, search, or links) and a *For you / Following* toggle.
 - **Ad & tracker blocking:** Cancels ad networks, Meta/TikTok pixels, and analytics beacons at the WebView2 layer, strips ads from TikTok feed responses before they load, and hides/skips sponsored posts.
 - **Optional feed filters:** Hide suggested posts, Reels tab, Explore (Instagram), LIVE, Shop (TikTok), engagement counts, or switch to grayscale.
-- **Picture in picture (`Ctrl+Shift+P`):** Always-on-top PiP with play/pause, progress bar, seeking, 10-second skips, mute, next/previous post, and floating **Like** & **Save** overlay buttons on both TikTok and Instagram. On TikTok, PiP resizes smoothly with each post's aspect ratio and supports photo slideshows.
+- **Picture in picture (`Ctrl+Shift+P`):** Always-on-top PiP with play/pause, progress bar, seeking, 10-second skips, mute, next/previous post, and floating **Like** & **Save** overlay buttons on both TikTok and Instagram. On TikTok, PiP morphs smoothly at 60 fps (with DWM VSync window resizing) across aspect ratios and supports photo slideshows.
 - **Auto next & Instagram audio:** Optional auto-advance when videos end. Instagram Reels and videos start unmuted unless you mute them.
 - **Downloads (`Ctrl+D`):** In-page download buttons on posts plus link pasting in the Downloads tab. Videos use [yt-dlp](https://github.com/yt-dlp/yt-dlp) (auto-downloaded and SHA-256 verified on first use) with your session cookies; photos and carousels save at full resolution.
 - **Screen time:** Live daily counter in the bottom bar, 7-day chart in Settings, and an optional daily limit with snooze.
-- **Built-in updater:** Checks GitHub Releases on launch and every 6 hours, verifies the MSI SHA-256 digest before installing, and asks before updating.
+- **Built-in updater:** Checks GitHub Releases via native WinHTTP on launch and every 6 hours, requires a matching SHA-256 digest before installing, and updates cleanly without PowerShell or `curl.exe`.
 
 ## Memory
 
-RotMaxxing renders its own chrome (bottom bar, Settings, Downloads, dialogs) natively in Rust (`egui`) instead of a third WebView2 view, and uses Windows' built-in WebView2 runtime only for the two websites (~1.5 MB exe). Sites load lazily when opened and are managed via Settings:
+RotMaxxing renders its own chrome (bottom bar, Settings, Downloads, dialogs) natively in Rust (`egui`) instead of a third WebView2 view, and uses Windows' built-in WebView2 runtime only for the two websites (~3 MB exe, ~1.6 MB zipped). Sites load lazily when opened and are managed via Settings:
 
 - **Sleep background tab** (on): suspends the inactive site to 0% CPU and lets Windows reclaim RAM.
 - **Close background tab after** (10 min): unloads the inactive renderer process (70–120 MB freed).
