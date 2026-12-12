@@ -344,6 +344,8 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       post(state);
     }
     window.__rdPipAction = (kind) => {
+      if (kind === 'next') { skip(1); return 'ok'; }
+      if (kind === 'prev') { skip(-1); return 'ok'; }
       if (kind === 'download') { adapter.downloadCurrent(); return 'ok'; }
       if (kind === 'mute_toggle') {
         const m = activePipMedia();

@@ -19,12 +19,14 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowRect, IsIconic,
-    IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetTimer,
-    SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP,
-    WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetAncestor, GetCursorPos, GetMessageW,
+    GetWindowRect, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW,
+    SetCursor, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
+    UpdateLayeredWindow, WindowFromPoint, GA_ROOT, HHOOK, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG,
+    MSLLHOOKSTRUCT, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    ULW_ALPHA, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const FLAG_OPEN: u8 = 1 << 0;
@@ -41,7 +43,79 @@ static VISIBLE: AtomicBool = AtomicBool::new(false);
 static SLIDER_OPEN: AtomicBool = AtomicBool::new(false);
 static LAST_POS: AtomicU64 = AtomicU64::new(u64::MAX);
 static LAST_SIZE: AtomicU64 = AtomicU64::new(0);
+static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
+static LAST_SKIP_MS: AtomicU64 = AtomicU64::new(0);
 static ON_ACTION: OnceLock<Box<dyn Fn(String) + Send + Sync>> = OnceLock::new();
+
+fn ensure_mouse_hook(enable: bool) {
+    if enable {
+        if MOUSE_HOOK.load(Ordering::Relaxed) != 0 {
+            return;
+        }
+        unsafe {
+            if let Ok(hh) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), None, 0) {
+                MOUSE_HOOK.store(hh.0 as isize, Ordering::Relaxed);
+            }
+        }
+    } else {
+        let h = MOUSE_HOOK.swap(0, Ordering::Relaxed);
+        if h != 0 {
+            unsafe {
+                let _ = UnhookWindowsHookEx(HHOOK(h as _));
+            }
+        }
+    }
+}
+
+fn should_skip_now(now_ms: u64) -> bool {
+    let prev = LAST_SKIP_MS.load(Ordering::Relaxed);
+    if now_ms.wrapping_sub(prev) < 260 {
+        return false;
+    }
+    LAST_SKIP_MS.store(now_ms, Ordering::Relaxed);
+    true
+}
+
+/// Low-level mouse hook active ONLY while PiP is open (uninstalled on close).
+/// Lets the user scroll the mouse wheel or press mouse Back/Forward buttons
+/// directly over the PiP window to skip videos without hunting for tiny buttons.
+unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && (wparam.0 as u32 == WM_MOUSEWHEEL || wparam.0 as u32 == WM_XBUTTONDOWN) {
+        let pip_raw = crate::win::pip_hwnd();
+        if pip_raw != 0 {
+            let pip_hwnd = HWND(pip_raw as _);
+            unsafe {
+                let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+                let hit = WindowFromPoint(info.pt);
+                if !hit.is_invalid() && GetAncestor(hit, GA_ROOT) == pip_hwnd {
+                    let action = if wparam.0 as u32 == WM_MOUSEWHEEL {
+                        let delta = ((info.mouseData >> 16) as u16) as i16;
+                        if delta != 0 && should_skip_now(info.time as u64) {
+                            Some(if delta < 0 { "next" } else { "prev" })
+                        } else {
+                            None
+                        }
+                    } else {
+                        let xbtn = (info.mouseData >> 16) & 0xFFFF;
+                        match xbtn {
+                            1 => Some("prev"), // XBUTTON1 (Back)
+                            2 => Some("next"), // XBUTTON2 (Forward)
+                            _ => None,
+                        }
+                    };
+                    if let Some(act) = action {
+                        if let Some(cb) = ON_ACTION.get() {
+                            cb(act.to_string());
+                        }
+                    }
+                    // Swallow wheel / X-button over PiP so background apps don't scroll.
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
 
 #[inline]
 fn pack_i32(a: i32, b: i32) -> u64 {
@@ -124,7 +198,6 @@ struct Layout {
     h: i32,
     scale: f32,
     btn_d: f32,
-    pad: f32,
     gap: f32,
     has_like: bool,
     has_save: bool,
@@ -171,7 +244,7 @@ impl Layout {
         let x = pip.right - w - margin_r;
         let y = pip.top + (34.0 * scale).round() as i32;
         Some(Self {
-            x, y, w, h, scale, btn_d, pad, gap, has_like, has_save, show_slider,
+            x, y, w, h, scale, btn_d, gap, has_like, has_save, show_slider,
             icons_x, pill_x, pill_y, pill_w, pill_h, track_left, track_right,
         })
     }
@@ -426,12 +499,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as u16) as i16;
-            if let Ok(mut st) = STATE.lock() {
-                st.slider_ticks = 90;
-                st.peek_ticks = st.peek_ticks.max(90);
-            }
+            let vol_mode = if let Ok(mut st) = STATE.lock() {
+                let over_vol = matches!(st.hover, Some("volume") | Some("slider")) || SLIDER_OPEN.load(Ordering::Relaxed);
+                if over_vol {
+                    st.slider_ticks = 90;
+                    st.peek_ticks = st.peek_ticks.max(90);
+                }
+                over_vol
+            } else {
+                false
+            };
             if let Some(cb) = ON_ACTION.get() {
-                cb((if delta > 0 { "vol_up" } else { "vol_down" }).to_string());
+                if vol_mode {
+                    cb((if delta > 0 { "vol_up" } else { "vol_down" }).to_string());
+                } else {
+                    cb((if delta < 0 { "next" } else { "prev" }).to_string());
+                }
             }
             tick(hwnd, true);
             LRESULT(0)
@@ -455,6 +538,9 @@ fn hide(hwnd: HWND, st: &mut OverlayState, kill_timer: bool) {
     if kill_timer && st.timer_on {
         unsafe { let _ = KillTimer(Some(hwnd), TIMER_ID); }
         st.timer_on = false;
+    }
+    if kill_timer {
+        ensure_mouse_hook(false);
     }
     st.alpha = 0.0;
     st.leave_ticks = 0;
@@ -482,6 +568,7 @@ fn tick(hwnd: HWND, force: bool) {
         unsafe { SetTimer(Some(hwnd), TIMER_ID, 16, None); }
         st.timer_on = true;
     }
+    ensure_mouse_hook(true);
     if pip_raw == 0 {
         hide(hwnd, &mut st, false);
         return;

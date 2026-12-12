@@ -489,6 +489,7 @@ struct PipSize {
 }
 static PIP: std::sync::Mutex<PipSize> =
     std::sync::Mutex::new(PipSize { hwnd: 0, area: 0.0, right: false, bottom: false, corner: (0, 0), sizing: false, since: 0 });
+static PIP_HWND_FAST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 /// The page is changing the picture's shape: the browser is resizing the window
 /// to follow it, and nothing else may touch the window meanwhile.
 static PIP_BUSY: AtomicBool = AtomicBool::new(false);
@@ -508,7 +509,7 @@ pub fn pip_busy() {
 
 /// The most recently seen picture-in-picture window handle, or 0 if none.
 pub fn pip_hwnd() -> isize {
-    PIP.lock().map(|p| p.hwnd).unwrap_or(0)
+    PIP_HWND_FAST.load(Ordering::Relaxed)
 }
 
 /// The page finished changing the picture's shape. The browser kept the
@@ -630,6 +631,7 @@ unsafe extern "system" fn on_pip_moved(
         let Ok(mut p) = PIP.lock() else { return };
         if p.hwnd != hwnd.0 as isize {
             p.hwnd = hwnd.0 as isize;
+            PIP_HWND_FAST.store(hwnd.0 as isize, Ordering::Relaxed);
             p.sizing = false;
             p.since = time;
             pin(&mut p);
