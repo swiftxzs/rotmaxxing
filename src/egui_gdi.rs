@@ -99,6 +99,7 @@ impl EguiGdi {
                 handled = true;
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                self.sync_modifiers();
                 if let Some(btn) = match button {
                     MouseButton::Left => Some(PointerButton::Primary),
                     MouseButton::Right => Some(PointerButton::Secondary),
@@ -140,22 +141,23 @@ impl EguiGdi {
                 self.raw.modifiers = self.modifiers;
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                self.sync_modifiers();
                 let pressed = event.state == ElementState::Pressed;
                 if pressed {
                     if self.modifiers.ctrl {
                         if let TaoKey::Character(s) = &event.logical_key {
                             match s.to_ascii_lowercase().as_str() {
-                                "c" => {
+                                "c" | "\u{03}" => {
                                     self.raw.events.push(EguiEvent::Copy);
                                     self.dirty = true;
                                     return true;
                                 }
-                                "x" => {
+                                "x" | "\u{18}" => {
                                     self.raw.events.push(EguiEvent::Cut);
                                     self.dirty = true;
                                     return true;
                                 }
-                                "v" => {
+                                "v" | "\u{16}" => {
                                     if let Some(txt) = get_clipboard() {
                                         self.raw.events.push(EguiEvent::Paste(txt));
                                     }
@@ -207,6 +209,17 @@ impl EguiGdi {
             self.dirty = true;
         }
         handled
+    }
+
+    fn sync_modifiers(&mut self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+        unsafe {
+            let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+            let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+            let alt = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+            self.modifiers = Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl };
+            self.raw.modifiers = self.modifiers;
+        }
     }
 
     /// Runs `egui` and paints to `hwnd`. When `min_y_logical > 0.0` (e.g., a
@@ -773,15 +786,15 @@ fn map_key(k: &TaoKey<'_>) -> Option<Key> {
         TaoKey::F5 => Some(Key::F5),
         TaoKey::F11 => Some(Key::F11),
         TaoKey::Character(s) => match s.to_ascii_lowercase().as_str() {
-            "a" => Some(Key::A),
-            "c" => Some(Key::C),
-            "d" => Some(Key::D),
-            "l" => Some(Key::L),
-            "p" => Some(Key::P),
-            "r" => Some(Key::R),
-            "v" => Some(Key::V),
-            "x" => Some(Key::X),
-            "z" => Some(Key::Z),
+            "a" | "\u{01}" => Some(Key::A),
+            "c" | "\u{03}" => Some(Key::C),
+            "d" | "\u{04}" => Some(Key::D),
+            "l" | "\u{0c}" => Some(Key::L),
+            "p" | "\u{10}" => Some(Key::P),
+            "r" | "\u{12}" => Some(Key::R),
+            "v" | "\u{16}" => Some(Key::V),
+            "x" | "\u{18}" => Some(Key::X),
+            "z" | "\u{1a}" => Some(Key::Z),
             "1" => Some(Key::Num1),
             "2" => Some(Key::Num2),
             "3" => Some(Key::Num3),

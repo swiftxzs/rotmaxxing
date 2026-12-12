@@ -287,12 +287,21 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>) -> 
                             .text_color(fg)
                             .frame(false)
                             .desired_width((addr_w - 22.0).max(90.0));
-                        let resp = ui.add(te);
+                        let mut out = te.show(ui);
+                        let resp = out.response;
                         if state.focus_address {
                             resp.request_focus();
+                            let len = state.address.chars().count();
+                            out.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(len),
+                            )));
+                            out.state.store(ui.ctx(), resp.id);
                             state.focus_address = false;
+                            state.address_editing = true;
+                        } else {
+                            state.address_editing = resp.has_focus();
                         }
-                        state.address_editing = resp.has_focus();
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             cmds.push(UiCmd::Go(state.address.clone()));
                         }

@@ -479,6 +479,9 @@ impl App {
             self.page = id;
             self.layout();
         }
+        if let Some(wv) = self.sites.get(id) {
+            let _ = wv.focus();
+        }
     }
 
     fn active(&self) -> Option<(&'static str, &WebView)> {
@@ -494,7 +497,10 @@ impl App {
         let lower = text.to_ascii_lowercase();
         let as_url = if platforms::is_web(&lower) {
             Some(text.to_string())
-        } else if ["tiktok.com/", "www.tiktok.com/", "instagram.com/", "www.instagram.com/"].iter().any(|p| lower.starts_with(p)) {
+        } else if [
+            "tiktok.com/", "www.tiktok.com/", "vm.tiktok.com/", "vt.tiktok.com/", "m.tiktok.com/",
+            "instagram.com/", "www.instagram.com/", "instagr.am/",
+        ].iter().any(|p| lower.starts_with(p)) {
             Some(format!("https://{text}"))
         } else {
             None
@@ -1178,7 +1184,15 @@ impl App {
     }
 
     fn handle_shortcut(&mut self, key: &TaoKey<'_>) -> bool {
-        let (ctrl, alt, shift) = self.mods;
+        let (ctrl, alt, shift) = unsafe {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+            (
+                (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0,
+                (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0,
+                (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0,
+            )
+        };
+        self.mods = (ctrl, alt, shift);
         let act: Option<&str> = match key {
             TaoKey::F11 if !ctrl && !alt => Some("fullscreen"),
             TaoKey::F5 if !ctrl && !alt => Some("reload"),
@@ -1557,6 +1571,13 @@ fn main() {
                 WindowEvent::ModifiersChanged(m) => {
                     app.mods = (m.control_key(), m.alt_key(), m.shift_key());
                     app.gui.on_event(&WindowEvent::ModifiersChanged(m));
+                }
+                WindowEvent::MouseInput { state: ElementState::Pressed, .. } => {
+                    // Clicking the native egui dock/chrome must reclaim Win32
+                    // keyboard focus from the child WebView2 window so typing
+                    // in the address bar or Settings inputs works immediately.
+                    app.window.set_focus();
+                    app.gui.on_event(&event);
                 }
                 WindowEvent::KeyboardInput { ref event, .. }
                     if event.state == ElementState::Pressed && app.handle_shortcut(&event.logical_key) => {}
