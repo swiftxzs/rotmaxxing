@@ -5,7 +5,7 @@
 //! pinned to the upper-right of the PiP window. It fades in on hover, never
 //! steals focus (`WS_EX_NOACTIVATE`), and hides as soon as PiP closes.
 
-use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 use windows::core::{w, PCWSTR};
@@ -20,7 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowRect, IsIconic,
     IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetTimer,
     SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -33,7 +34,15 @@ const FLAG_CAN_SAVE: u8 = 1 << 4;
 
 static FLAGS: AtomicU8 = AtomicU8::new(0);
 static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
+static VISIBLE: AtomicBool = AtomicBool::new(false);
+static LAST_POS: AtomicU64 = AtomicU64::new(u64::MAX);
+static LAST_SIZE: AtomicU64 = AtomicU64::new(0);
 static ON_ACTION: OnceLock<Box<dyn Fn(&'static str) + Send + Sync>> = OnceLock::new();
+
+#[inline]
+fn pack_i32(a: i32, b: i32) -> u64 {
+    ((a as u32 as u64) << 32) | (b as u32 as u64)
+}
 
 const TIMER_ID: usize = 1;
 const WM_SYNC: u32 = WM_APP + 1;
@@ -56,42 +65,35 @@ pub fn wake() {
     }
 }
 
-/// Synchronously reposition the overlay to match `pip_rect` with zero redraw
-/// overhead — called directly from `EVENT_OBJECT_LOCATIONCHANGE` and the
-/// DWM-VSync resize spring so the overlay moves in lockstep with the PiP window.
+/// Reposition the overlay to match `pip_rect` without locking `STATE` or
+/// blocking the calling thread (`SWP_ASYNCWINDOWPOS`) — called directly from
+/// `EVENT_OBJECT_LOCATIONCHANGE` and the DWM-VSync resize spring so the overlay
+/// tracks the PiP window smoothly with zero risk of cross-thread deadlock.
 pub fn sync_pos_now(pip_rect: RECT, dpi: u32) {
     let h = OVERLAY_HWND.load(Ordering::Relaxed);
     let flags = FLAGS.load(Ordering::Relaxed);
-    if h == 0 || flags & FLAG_OPEN == 0 {
+    if h == 0 || flags & FLAG_OPEN == 0 || !VISIBLE.load(Ordering::Relaxed) {
         return;
     }
     let Some(layout) = Layout::for_pip(pip_rect, dpi, flags) else { return };
-    if let Ok(mut st) = STATE.try_lock() {
-        if !st.visible {
-            return;
-        }
-        if st.last_key.0 == layout.x && st.last_key.1 == layout.y && st.last_key.2 == layout.w && st.last_key.3 == layout.h {
-            return;
-        }
-        if st.last_key.2 == layout.w && st.last_key.3 == layout.h {
-            unsafe {
-                let _ = SetWindowPos(
-                    HWND(h as _),
-                    Some(HWND_TOPMOST),
-                    layout.x,
-                    layout.y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
-            st.last_key.0 = layout.x;
-            st.last_key.1 = layout.y;
-            st.layout = Some(layout);
-        } else {
-            drop(st);
-            wake();
-        }
+    if LAST_SIZE.load(Ordering::Relaxed) != pack_i32(layout.w, layout.h) {
+        wake();
+        return;
+    }
+    let pos = pack_i32(layout.x, layout.y);
+    if LAST_POS.swap(pos, Ordering::Relaxed) == pos {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowPos(
+            HWND(h as _),
+            None,
+            layout.x,
+            layout.y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        );
     }
 }
 
@@ -297,6 +299,8 @@ fn hide(hwnd: HWND, st: &mut OverlayState, kill_timer: bool) {
         unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
         st.visible = false;
     }
+    VISIBLE.store(false, Ordering::Relaxed);
+    LAST_POS.store(u64::MAX, Ordering::Relaxed);
     if kill_timer && st.timer_on {
         unsafe { let _ = KillTimer(Some(hwnd), TIMER_ID); }
         st.timer_on = false;
@@ -389,6 +393,8 @@ fn tick(hwnd: HWND, force: bool) {
             unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
             st.visible = false;
         }
+        VISIBLE.store(false, Ordering::Relaxed);
+        LAST_POS.store(u64::MAX, Ordering::Relaxed);
         st.layout = Some(layout);
         return;
     }
@@ -421,6 +427,7 @@ fn tick(hwnd: HWND, force: bool) {
                 );
             }
             st.visible = true;
+            VISIBLE.store(true, Ordering::Relaxed);
         } else if pos_changed || key.2 != st.last_key.2 || key.3 != st.last_key.3 {
             unsafe {
                 let _ = SetWindowPos(
@@ -435,17 +442,22 @@ fn tick(hwnd: HWND, force: bool) {
             }
         }
         st.last_key = key;
+        LAST_POS.store(pack_i32(layout.x, layout.y), Ordering::Relaxed);
+        LAST_SIZE.store(pack_i32(layout.w, layout.h), Ordering::Relaxed);
     } else if pos_changed {
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                layout.x,
-                layout.y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOACTIVATE,
-            );
+        let pos = pack_i32(layout.x, layout.y);
+        if LAST_POS.swap(pos, Ordering::Relaxed) != pos {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    layout.x,
+                    layout.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
         }
         st.last_key.0 = layout.x;
         st.last_key.1 = layout.y;
