@@ -204,23 +204,30 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     };
 
     // ---- Skip & PiP follow --------------------------------------------------
+    let followGen = 0;
     function followInPip() {
-      setTimeout(() => {
-        const current = document.pictureInPictureElement;
-        if (!current || current.__rdMirror) return;
-        const v = [...document.querySelectorAll('video')].filter((x) => x.readyState > 0).sort((a, b) => onScreen(b) - onScreen(a))[0];
-        if (!v || v === current || onScreen(v) < onScreen(current)) return;
-        v.disablePictureInPicture = false;
-        v.removeAttribute('disablepictureinpicture');
-        v.play().catch(() => {});
-        v.requestPictureInPicture().catch(() => {});
-      }, 900);
+      const gen = ++followGen;
+      const orig = document.pictureInPictureElement;
+      if (!orig || orig.__rdMirror) return;
+      for (const delay of [450, 1000, 1800]) {
+        setTimeout(() => {
+          if (gen !== followGen) return;
+          const current = document.pictureInPictureElement;
+          if (!current || current.__rdMirror || current !== orig) return;
+          const v = [...document.querySelectorAll('video')].filter((x) => !x.__rdMirror && x.readyState > 0).sort((a, b) => onScreen(b) - onScreen(a))[0];
+          if (!v || v === current || onScreen(v) < onScreen(current)) return;
+          v.disablePictureInPicture = false;
+          v.removeAttribute('disablepictureinpicture');
+          v.play().catch(() => {});
+          v.requestPictureInPicture().catch(() => {});
+        }, delay);
+      }
     }
     function skip(dir) {
       adapter.skip(dir);
       if (document.pictureInPictureElement) followInPip();
     }
-    window.__rdSkip = skip;
+    window.__rdSkip = (dir) => (document.pictureInPictureElement ? skipFromPip(dir) : skip(dir));
 
     // ---- MediaSession & PiP controls ----------------------------------------
     const setHandler = navigator.mediaSession ? navigator.mediaSession.setActionHandler.bind(navigator.mediaSession) : null;
@@ -249,15 +256,35 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
         navigator.mediaSession.playbackState = m && !m.paused ? 'playing' : 'paused';
       } catch (e) {}
     }
+    function skipFromPip(dir) {
+      pipPaused = null;
+      window.__rdUserPaused = false;
+      const mv = getMirror();
+      if (mv) {
+        if (mv.paused) mv.play().catch(() => {});
+        if (mv.__rdKick) mv.__rdKick();
+      }
+      skip(dir);
+      for (const wait of [350, 900]) {
+        setTimeout(() => {
+          const m = getMirror();
+          if (m && m.__rdKick) m.__rdKick();
+          const active = window.__rdPhotoPipMirror;
+          if (active && active.paused && !window.__rdUserPaused) active.play().catch(() => {});
+          pushPipState(true);
+        }, wait);
+      }
+    }
     const PIP_ACTIONS = ['nexttrack', 'previoustrack', 'play', 'pause', 'seekto'];
     function bindPipButtons() {
       if (!setHandler) return;
       try {
-        setHandler('nexttrack', () => { pipPaused = null; const mv = getMirror(); if (mv && mv.paused) mv.play().catch(() => {}); skip(1); });
-        setHandler('previoustrack', () => { pipPaused = null; const mv = getMirror(); if (mv && mv.paused) mv.play().catch(() => {}); skip(-1); });
+        setHandler('nexttrack', () => skipFromPip(1));
+        setHandler('previoustrack', () => skipFromPip(-1));
         if (mirrorOpen()) {
-          setHandler('pause', () => { const m = pipMedia(); if (m) { m.pause(); pipPaused = m; } const mv = getMirror(); if (mv) mv.pause(); syncPipPosition(); });
+          setHandler('pause', () => { window.__rdUserPaused = true; const m = pipMedia(); if (m) { m.pause(); pipPaused = m; } const mv = getMirror(); if (mv) mv.pause(); syncPipPosition(); });
           setHandler('play', () => {
+            window.__rdUserPaused = false;
             const v = window.__rdPhotoPipMirror;
             const m = (v && v.paused ? v : null) || pipPaused || pipMedia();
             if (m) m.play().catch(() => {});
@@ -344,8 +371,8 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       post(state);
     }
     window.__rdPipAction = (kind) => {
-      if (kind === 'next') { skip(1); return 'ok'; }
-      if (kind === 'prev') { skip(-1); return 'ok'; }
+      if (kind === 'next') { skipFromPip(1); return 'ok'; }
+      if (kind === 'prev') { skipFromPip(-1); return 'ok'; }
       if (kind === 'download') { adapter.downloadCurrent(); return 'ok'; }
       if (kind === 'mute_toggle') {
         const m = activePipMedia();

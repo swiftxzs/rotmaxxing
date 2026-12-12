@@ -173,7 +173,11 @@
     const MAX = 960;
     const SPRING = 2 * Math.PI / 0.42, SETTLE = 560;
     const spring = (ms) => { if (ms >= SETTLE) return 1; const t = ms / 1000; return 1 - (1 + SPRING * t) * Math.exp(-SPRING * t); };
-    const sizeFor = (w, h) => { const k = MAX / Math.max(w, h); return [Math.round(w * k / 2) * 2, Math.round(h * k / 2) * 2]; };
+    const sizeFor = (w, h) => {
+      if (!w || !h || !isFinite(w) || !isFinite(h)) return [W || 720, H || 1280];
+      const k = MAX / Math.max(w, h);
+      return [Math.max(2, Math.round(w * k / 2) * 2), Math.max(2, Math.round(h * k / 2) * 2)];
+    };
     const images = new Map();
     const loadImage = (src) => {
       let im = images.get(src);
@@ -221,39 +225,62 @@
       const now = performance.now();
       const m = currentMedia(v);
       let el = null;
-      if (m && m.video) { window.__rdPhotoPipMirror = m.video; if (ready(m.video)) el = m.video; }
-      else if (m && m.photo) { window.__rdPhotoPipMirror = null; const im = photoOf(m); if (ready(im)) el = im; }
+      if (m && m.video) {
+        window.__rdPhotoPipMirror = m.video;
+        if (m.video.paused && !window.__rdUserPaused && !m.video.__rdAutoPlayed) {
+          m.video.__rdAutoPlayed = true;
+          m.video.play().catch(() => {});
+        }
+        if (ready(m.video)) el = m.video;
+      } else if (m && m.photo) {
+        window.__rdPhotoPipMirror = null;
+        const im = photoOf(m);
+        if (ready(im)) el = im;
+      }
+      if (src && src.tagName === 'VIDEO' && (!src.isConnected || !ready(src))) {
+        if (!hasPrev && W > 0 && H > 0) snapshot();
+        src = null;
+      }
       if (el && el !== src) { if (src) { snapshot(); fadeFrom = now; } src = el; settled = false; }
-      if (src) {
-        const [tw, th] = sizeFor(...dims(src));
-        if (tw !== target[0] || th !== target[1]) {
-          if (!morph && performance.now() - fadeFrom > 50) { snapshot(); fadeFrom = now; }
-          target = [tw, th]; morph = { w: W, h: H, t: now }; settled = false;
-          post({ t: 'pipbusy' });
+      if (src && ready(src)) {
+        const [dw, dh] = dims(src);
+        if (dw > 0 && dh > 0) {
+          const [tw, th] = sizeFor(dw, dh);
+          if (tw !== target[0] || th !== target[1]) {
+            if (!morph && performance.now() - fadeFrom > 50) { snapshot(); fadeFrom = now; }
+            target = [tw, th]; morph = { w: W, h: H, t: now }; settled = false;
+            post({ t: 'pipbusy' });
+          }
         }
       }
       if (morph) {
         const e = spring(now - morph.t);
-        const nw = Math.round((morph.w + (target[0] - morph.w) * e) / 2) * 2;
-        const nh = Math.round((morph.h + (target[1] - morph.h) * e) / 2) * 2;
-        if (nw !== W || nh !== H) { W = canvas.width = nw; H = canvas.height = nh; ctx.imageSmoothingQuality = 'high'; }
+        const nw = Math.max(2, Math.round((morph.w + (target[0] - morph.w) * e) / 2) * 2);
+        const nh = Math.max(2, Math.round((morph.h + (target[1] - morph.h) * e) / 2) * 2);
+        if (isFinite(nw) && isFinite(nh) && (nw !== W || nh !== H)) { W = canvas.width = nw; H = canvas.height = nh; ctx.imageSmoothingQuality = 'high'; }
         if (e >= 1) { morph = null; post({ t: 'pipsettled' }); }
       }
       const fade = spring(now - fadeFrom);
       const moving = !!morph || fade < 1;
-      const live = src && src.tagName === 'VIDEO' && !src.paused;
+      const srcReady = !!(src && ready(src));
+      const live = srcReady && src.tagName === 'VIDEO' && !src.paused;
       if (moving || live || !settled) {
         ctx.globalAlpha = 1;
         ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
-        if (hasPrev && fade < 1) ctx.drawImage(prev, ...cover(prev.width, prev.height));
-        if (src) {
-          ctx.globalAlpha = hasPrev && fade < 1 ? fade : 1;
-          ctx.drawImage(src, ...cover(...dims(src)));
-          ctx.globalAlpha = 1;
+        if (hasPrev && prev.width > 0 && prev.height > 0 && (fade < 1 || !srcReady)) {
+          ctx.drawImage(prev, ...cover(prev.width, prev.height));
         }
-        settled = !moving && !!src;
+        if (srcReady) {
+          const [dw, dh] = dims(src);
+          if (dw > 0 && dh > 0) {
+            ctx.globalAlpha = hasPrev && fade < 1 ? fade : 1;
+            ctx.drawImage(src, ...cover(dw, dh));
+            ctx.globalAlpha = 1;
+          }
+        }
+        settled = !moving && srcReady;
       }
-      schedule(moving || live ? 0 : 250);
+      schedule(moving || live || !srcReady ? 0 : 250);
     };
     const schedule = (wait) => {
       if (!wait && !document.hidden) raf = requestAnimationFrame(frame);
@@ -305,7 +332,7 @@
     const p = document.pictureInPictureElement;
     if (!p || switching) return;
     if (p.__rdMirror) {
-      if (!document.hidden && performance.now() - (p.__rdLastFrame || 0) > 1500 && p.__rdKick) p.__rdKick();
+      if (performance.now() - (p.__rdLastFrame || 0) > 1500 && p.__rdKick) p.__rdKick();
       return;
     }
     const m = currentMedia();

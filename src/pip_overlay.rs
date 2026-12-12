@@ -69,7 +69,7 @@ fn ensure_mouse_hook(enable: bool) {
 
 fn should_skip_now(now_ms: u64) -> bool {
     let prev = LAST_SKIP_MS.load(Ordering::Relaxed);
-    if now_ms.wrapping_sub(prev) < 260 {
+    if now_ms.wrapping_sub(prev) < 420 {
         return false;
     }
     LAST_SKIP_MS.store(now_ms, Ordering::Relaxed);
