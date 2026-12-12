@@ -129,65 +129,69 @@ struct Layout {
     has_like: bool,
     has_save: bool,
     show_slider: bool,
-    btn_col_x: f32,
+    icons_x: f32,
     pill_x: f32,
     pill_y: f32,
     pill_w: f32,
     pill_h: f32,
-    track_top: f32,
-    track_bot: f32,
+    track_left: f32,
+    track_right: f32,
 }
 
 impl Layout {
     fn for_pip(pip: RECT, dpi: u32, flags: u8, show_slider: bool) -> Option<Self> {
         let has_like = flags & FLAG_CAN_LIKE != 0;
         let has_save = flags & FLAG_CAN_SAVE != 0;
-        // Always include Download + Volume buttons whenever PiP is open.
+        // Single sleek horizontal glass pill: [ (optional slider) | Like | Save | Download | Volume ]
         let count = (has_like as i32) + (has_save as i32) + 2;
         let scale = (dpi.max(96) as f32) / 96.0;
-        let btn_d = (30.0 * scale).round();
-        let gap = (6.0 * scale).round();
-        let pad = (4.0 * scale).round();
-        let pill_w = (26.0 * scale).round();
-        let pill_gap = (6.0 * scale).round();
-        let btn_col_x = if show_slider { pad + pill_w + pill_gap } else { pad };
-        let w = (btn_col_x + btn_d + pad).round() as i32;
-        let h = (btn_d * count as f32 + gap * (count - 1) as f32 + pad * 2.0).round() as i32;
+        let btn_d = (24.0 * scale).round();
+        let gap = (3.0 * scale).round();
+        let pad = (3.0 * scale).round();
+        let pill_pad_x = (6.0 * scale).round();
+        let pill_h = (30.0 * scale).round();
 
-        let pill_h = (96.0 * scale).round().min((h as f32 - pad * 2.0).max(56.0 * scale));
+        let icons_w = btn_d * count as f32 + gap * (count - 1) as f32;
+        let pip_w = (pip.right - pip.left) as f32;
+        let max_slider_w = (pip_w - icons_w - pill_pad_x * 2.0 - pad * 2.0 - 28.0 * scale).max(40.0 * scale);
+        let slider_w = if show_slider { (72.0 * scale).round().min(max_slider_w) } else { 0.0 };
+        let slider_gap = if show_slider { (8.0 * scale).round() } else { 0.0 };
+
+        let pill_w = pill_pad_x * 2.0 + icons_w + slider_w + slider_gap;
         let pill_x = pad;
-        let pill_y = (h as f32 - pad - pill_h).max(pad);
-        let track_margin = (12.0 * scale).round();
-        let track_top = pill_y + track_margin;
-        let track_bot = (pill_y + pill_h - track_margin).max(track_top + 1.0);
+        let pill_y = pad;
+        let icons_x = pill_x + pill_pad_x + slider_w + slider_gap;
+        let track_left = pill_x + pill_pad_x + (4.0 * scale).round();
+        let track_right = (pill_x + pill_pad_x + slider_w - (4.0 * scale).round()).max(track_left + 1.0);
 
-        let margin_r = (10.0 * scale).round() as i32;
-        let top_min = pip.top + (40.0 * scale).round() as i32;
-        let bot_max = pip.bottom - h - (56.0 * scale).round() as i32;
+        let w = (pill_w + pad * 2.0).round() as i32;
+        let h = (pill_h + pad * 2.0).round() as i32;
+        let margin_r = (8.0 * scale).round() as i32;
+        // Sit neatly right below the PiP titlebar (well above center controls & bottom progress bar).
         let x = pip.right - w - margin_r;
-        let y = (pip.top + (46.0 * scale).round() as i32).min(bot_max).max(top_min);
+        let y = pip.top + (34.0 * scale).round() as i32;
         Some(Self {
             x, y, w, h, scale, btn_d, pad, gap, has_like, has_save, show_slider,
-            btn_col_x, pill_x, pill_y, pill_w, pill_h, track_top, track_bot,
+            icons_x, pill_x, pill_y, pill_w, pill_h, track_left, track_right,
         })
     }
 
     fn slot_center(&self, index: usize) -> (f32, f32) {
-        let cx = self.btn_col_x + self.btn_d * 0.5;
-        let cy = self.pad + self.btn_d * 0.5 + (index as f32) * (self.btn_d + self.gap);
+        let cx = self.icons_x + self.btn_d * 0.5 + (index as f32) * (self.btn_d + self.gap);
+        let cy = self.pill_y + self.pill_h * 0.5;
         (cx, cy)
     }
 
     fn in_slider(&self, lx: f32, ly: f32) -> bool {
         self.show_slider
-            && lx >= self.pill_x - 2.0
-            && lx <= self.pill_x + self.pill_w + 2.0
-            && ly >= self.pill_y - 2.0
-            && ly <= self.pill_y + self.pill_h + 2.0
+            && lx >= self.track_left - 6.0 * self.scale
+            && lx <= self.track_right + 6.0 * self.scale
+            && ly >= self.pill_y
+            && ly <= self.pill_y + self.pill_h
     }
 
-    fn volume_from_y(&self, ly: f32) -> u8 {
-        let t = ((self.track_bot - ly) / (self.track_bot - self.track_top)).clamp(0.0, 1.0);
+    fn volume_from_x(&self, lx: f32) -> u8 {
+        let t = ((lx - self.track_left) / (self.track_right - self.track_left)).clamp(0.0, 1.0);
         (t * 100.0).round() as u8
     }
 
@@ -197,7 +201,7 @@ impl Layout {
         if self.in_slider(lx, ly) {
             return Some("slider");
         }
-        let r = self.btn_d * 0.5 + 2.0;
+        let r = self.btn_d * 0.5 + 1.5;
         let mut idx = 0usize;
         if self.has_like {
             let (cx, cy) = self.slot_center(idx);
@@ -317,7 +321,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 st.pressed = hit;
                 if hit == Some("slider") {
                     if let Some(l) = &st.layout {
-                        let vol = l.volume_from_y(ly);
+                        let vol = l.volume_from_x(lx);
                         VOLUME.store(vol, Ordering::SeqCst);
                         let mut f = FLAGS.load(Ordering::SeqCst);
                         if vol == 0 { f |= FLAG_MUTED; } else { f &= !FLAG_MUTED; }
@@ -339,14 +343,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let lx = (lparam.0 & 0xFFFF) as i16 as f32;
             let mut emit_vol: Option<u8> = None;
             let mut dragging = false;
             if let Ok(mut st) = STATE.lock() {
                 if st.dragging_vol {
                     dragging = true;
                     if let Some(l) = &st.layout {
-                        let vol = l.volume_from_y(ly);
+                        let vol = l.volume_from_x(lx);
                         VOLUME.store(vol, Ordering::SeqCst);
                         let mut f = FLAGS.load(Ordering::SeqCst);
                         if vol == 0 { f |= FLAG_MUTED; } else { f &= !FLAG_MUTED; }
@@ -384,7 +388,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     st.pressed = None;
                     st.slider_ticks = 75;
                     if let Some(l) = &st.layout {
-                        let vol = l.volume_from_y(ly);
+                        let vol = l.volume_from_x(lx);
                         VOLUME.store(vol, Ordering::SeqCst);
                         emit_action = Some(format!("vol:{vol}"));
                     }
@@ -768,7 +772,7 @@ fn render(layout: &Layout, flags: u8, volume: u8, hover: Option<&'static str>, p
     let h = layout.h as usize;
     let mut buf = vec![0u32; w * h];
     let radius = layout.btn_d * 0.5;
-    let stroke = (1.65 * layout.scale).max(1.3);
+    let stroke = (1.5 * layout.scale).max(1.25);
     let muted = (flags & FLAG_MUTED != 0) || volume == 0;
     let eff_vol = if muted { 0 } else { volume.min(100) };
 
@@ -790,15 +794,16 @@ fn render(layout: &Layout, flags: u8, volume: u8, hover: Option<&'static str>, p
     let (vcx, vcy) = layout.slot_center(idx);
     buttons.push(("volume", vcx, vcy, muted));
 
-    // Precompute vertical volume slider pill geometry.
+    // Single compact horizontal glass pill containing all icons (+ inline slider on hover/scroll).
     let pill_cx = layout.pill_x + layout.pill_w * 0.5;
     let pill_cy = layout.pill_y + layout.pill_h * 0.5;
     let pill_hw = layout.pill_w * 0.5;
     let pill_hh = layout.pill_h * 0.5;
-    let pill_r = pill_hw;
-    let track_r = (2.0 * layout.scale).max(1.5);
-    let thumb_r = (4.6 * layout.scale).max(3.5);
-    let fill_y = layout.track_bot - (layout.track_bot - layout.track_top) * (eff_vol as f32 / 100.0);
+    let pill_r = pill_hh;
+    let track_r = (1.8 * layout.scale).max(1.4);
+    let thumb_r = (4.2 * layout.scale).max(3.2);
+    let fill_x = layout.track_left + (layout.track_right - layout.track_left) * (eff_vol as f32 / 100.0);
+    let sep_x = layout.icons_x - (4.0 * layout.scale);
 
     for py_i in 0..h {
         let py = py_i as f32 + 0.5;
@@ -806,40 +811,41 @@ fn render(layout: &Layout, flags: u8, volume: u8, hover: Option<&'static str>, p
             let px = px_i as f32 + 0.5;
             let mut col = [0.0f32; 4];
 
-            // Vertical volume slider pill (left of button stack when open).
-            if layout.show_slider {
-                let sd_pill = sd_rbox(px - pill_cx, py - pill_cy, pill_hw - 0.5, pill_hh - 0.5, pill_r - 0.5);
-                if sd_pill <= 1.5 {
-                    let bg_cov = (-sd_pill + 0.5).clamp(0.0, 1.0);
-                    if bg_cov > 0.0 {
-                        let is_active = hover == Some("slider") || pressed == Some("slider");
-                        let bg = if is_active {
-                            [0.12, 0.12, 0.15, 0.88 * bg_cov]
-                        } else {
-                            [0.08, 0.08, 0.10, 0.78 * bg_cov]
-                        };
-                        col = blend_over(col, bg);
+            let sd_pill = sd_rbox(px - pill_cx, py - pill_cy, pill_hw - 0.5, pill_hh - 0.5, pill_r - 0.5);
+            if sd_pill <= 1.5 {
+                let bg_cov = (-sd_pill + 0.5).clamp(0.0, 1.0);
+                if bg_cov > 0.0 {
+                    col = blend_over(col, [0.07, 0.07, 0.09, 0.74 * bg_cov]);
+                }
+                let rim = (1.0 - (sd_pill + 0.5).abs()).clamp(0.0, 1.0);
+                if rim > 0.0 {
+                    col = blend_over(col, [1.0, 1.0, 1.0, rim * 0.16]);
+                }
+
+                // Inline horizontal volume slider on the left side of the pill.
+                if layout.show_slider {
+                    // Subtle vertical divider between slider and icons.
+                    let d_sep = sd_seg(px, py, sep_x, pill_cy - 6.0 * layout.scale, sep_x, pill_cy + 6.0 * layout.scale);
+                    let sep_cov = (0.6 - d_sep + 0.5).clamp(0.0, 1.0);
+                    if sep_cov > 0.0 {
+                        col = blend_over(col, [1.0, 1.0, 1.0, 0.16 * sep_cov]);
                     }
-                    let rim = (1.0 - (sd_pill + 0.5).abs()).clamp(0.0, 1.0);
-                    if rim > 0.0 {
-                        col = blend_over(col, [1.0, 1.0, 1.0, rim * 0.22]);
-                    }
-                    // Recessed track background.
-                    let d_track = sd_seg(px, py, pill_cx, layout.track_top, pill_cx, layout.track_bot) - track_r;
+                    // Recessed track.
+                    let d_track = sd_seg(px, py, layout.track_left, pill_cy, layout.track_right, pill_cy) - track_r;
                     let tr_cov = (-d_track + 0.5).clamp(0.0, 1.0);
                     if tr_cov > 0.0 {
-                        col = blend_over(col, [1.0, 1.0, 1.0, 0.22 * tr_cov]);
+                        col = blend_over(col, [1.0, 1.0, 1.0, 0.24 * tr_cov]);
                     }
-                    // Filled volume level from bottom to fill_y.
+                    // Filled bar from left to fill_x.
                     if eff_vol > 0 {
-                        let d_fill = sd_seg(px, py, pill_cx, fill_y, pill_cx, layout.track_bot) - track_r;
+                        let d_fill = sd_seg(px, py, layout.track_left, pill_cy, fill_x, pill_cy) - track_r;
                         let fl_cov = (-d_fill + 0.5).clamp(0.0, 1.0);
                         if fl_cov > 0.0 {
                             col = blend_over(col, [1.0, 1.0, 1.0, 0.92 * fl_cov]);
                         }
                     }
-                    // Circular draggable thumb.
-                    let d_thumb = (px - pill_cx).hypot(py - fill_y) - thumb_r;
+                    // Draggable thumb.
+                    let d_thumb = (px - fill_x).hypot(py - pill_cy) - thumb_r;
                     let th_cov = (-d_thumb + 0.5).clamp(0.0, 1.0);
                     if th_cov > 0.0 {
                         let rgb = if muted { [1.0, 0.35, 0.38] } else { [1.0, 1.0, 1.0] };
@@ -856,29 +862,18 @@ fn render(layout: &Layout, flags: u8, volume: u8, hover: Option<&'static str>, p
                 let is_pressed = pressed == Some(kind);
                 let is_hover = hover == Some(kind);
 
-                // Translucent dark circle background.
-                let bg_cov = (radius - 0.5 - dist).clamp(0.0, 1.0);
-                if bg_cov > 0.0 {
-                    let bg = if is_pressed {
-                        [0.24, 0.24, 0.29, 0.92 * bg_cov]
-                    } else if is_hover {
-                        [0.18, 0.18, 0.22, 0.88 * bg_cov]
-                    } else {
-                        [0.08, 0.08, 0.10, 0.72 * bg_cov]
-                    };
-                    col = blend_over(col, bg);
-                }
-
-                // Subtle 1px rim for legibility over dark videos.
-                let rim = (1.0 - (dist - (radius - 1.0)).abs()).clamp(0.0, 1.0);
-                if rim > 0.0 {
-                    let rim_a = if is_hover { 0.30 } else { 0.18 };
-                    col = blend_over(col, [1.0, 1.0, 1.0, rim * rim_a]);
+                // Subtle hover / press highlight circle inside the pill (no heavy per-button borders).
+                if is_hover || is_pressed {
+                    let bg_cov = (radius - 0.5 - dist).clamp(0.0, 1.0);
+                    if bg_cov > 0.0 {
+                        let a = if is_pressed { 0.24 } else { 0.14 };
+                        col = blend_over(col, [1.0, 1.0, 1.0, a * bg_cov]);
+                    }
                 }
 
                 // Icon glyph.
                 let (icon_cov, icon_rgb) = if kind == "like" {
-                    let s = layout.btn_d * 0.45;
+                    let s = layout.btn_d * 0.48;
                     let hx = (px - cx) / s;
                     let hy = (cy + s * 0.46 - py) / s;
                     let sd = sd_heart(hx, hy) * s;
@@ -888,9 +883,9 @@ fn render(layout: &Layout, flags: u8, volume: u8, hover: Option<&'static str>, p
                         ((stroke * 0.5 - sd.abs() + 0.5).clamp(0.0, 1.0), [1.0, 1.0, 1.0])
                     }
                 } else if kind == "save" {
-                    let hw = layout.btn_d * 0.175;
-                    let hh = layout.btn_d * 0.235;
-                    let r_top = 1.8 * layout.scale;
+                    let hw = layout.btn_d * 0.19;
+                    let hh = layout.btn_d * 0.25;
+                    let r_top = 1.6 * layout.scale;
                     let sd = sd_bookmark(px - cx, py - cy, hw, hh, r_top);
                     if active {
                         ((-sd + 0.5).clamp(0.0, 1.0), [0.96, 0.77, 0.09]) // #f5c518
@@ -899,7 +894,7 @@ fn render(layout: &Layout, flags: u8, volume: u8, hover: Option<&'static str>, p
                     }
                 } else if kind == "download" {
                     // Download arrow + tray bar.
-                    let s = layout.btn_d * 0.22;
+                    let s = layout.btn_d * 0.24;
                     let dx = px - cx;
                     let dy = py - cy;
                     let d1 = sd_seg(dx, dy, 0.0, -s, 0.0, s * 0.55);
@@ -910,10 +905,9 @@ fn render(layout: &Layout, flags: u8, volume: u8, hover: Option<&'static str>, p
                     ((stroke * 0.55 - d + 0.5).clamp(0.0, 1.0), [1.0, 1.0, 1.0])
                 } else {
                     // Speaker cone + sound waves (or X when muted).
-                    let s = layout.btn_d * 0.23;
+                    let s = layout.btn_d * 0.25;
                     let dx = px - cx;
                     let dy = py - cy;
-                    // Speaker body outline (trapezoid on left half).
                     let b1 = sd_seg(dx, dy, -s * 1.05, -s * 0.42, -s * 0.52, -s * 0.42);
                     let b2 = sd_seg(dx, dy, -s * 1.05, s * 0.42, -s * 0.52, s * 0.42);
                     let b3 = sd_seg(dx, dy, -s * 1.05, -s * 0.42, -s * 1.05, s * 0.42);
@@ -922,13 +916,11 @@ fn render(layout: &Layout, flags: u8, volume: u8, hover: Option<&'static str>, p
                     let b6 = sd_seg(dx, dy, s * 0.05, -s * 0.92, s * 0.05, s * 0.92);
                     let mut d = b1.min(b2).min(b3).min(b4).min(b5).min(b6);
                     if active {
-                        // Muted 'X' on the right side.
                         let x1 = sd_seg(dx, dy, s * 0.45, -s * 0.45, s * 1.15, s * 0.45);
                         let x2 = sd_seg(dx, dy, s * 0.45, s * 0.45, s * 1.15, -s * 0.45);
                         d = d.min(x1).min(x2);
                         ((stroke * 0.52 - d + 0.5).clamp(0.0, 1.0), [1.0, 0.35, 0.38])
                     } else {
-                        // Inner sound wave arc (shown for vol > 0).
                         if eff_vol > 0 && dx > s * 0.25 && dy.abs() <= (dx - s * 0.05) * 1.15 {
                             let r1 = (dx - s * 0.05).hypot(dy);
                             d = d.min((r1 - s * 0.58).abs());
@@ -956,11 +948,12 @@ mod tests {
 
     #[test]
     fn layout_and_hit_test() {
-        let pip = RECT { left: 1000, top: 200, right: 1360, bottom: 840 };
+        let pip = RECT { left: 1000, top: 200, right: 1400, bottom: 425 };
         let flags = FLAG_OPEN | FLAG_CAN_LIKE | FLAG_CAN_SAVE;
         let l = Layout::for_pip(pip, 144, flags, false).expect("layout");
         assert!(l.x > pip.left && l.x + l.w < pip.right);
-        assert!(l.y > pip.top + 40 && l.y + l.h < pip.bottom - 50);
+        // Stays compact near top-right, well above bottom controls even on short landscape PiP.
+        assert!(l.y + l.h < pip.bottom - 100);
         let (lx, ly) = l.slot_center(0);
         assert_eq!(l.hit_test(lx, ly), Some("like"));
         let (sx, sy) = l.slot_center(1);
@@ -971,19 +964,20 @@ mod tests {
         assert_eq!(l.hit_test(vx, vy), Some("volume"));
         assert_eq!(l.hit_test(0.0, 0.0), None);
 
-        // With slider expanded, right edge stays pinned and slider hits & maps 0..=100.
+        // With inline slider expanded, right edge stays pinned and horizontal slider maps 0..=100.
         let ls = Layout::for_pip(pip, 144, flags, true).expect("layout with slider");
         assert_eq!(l.x + l.w, ls.x + ls.w, "right edge must stay pinned when slider opens");
-        assert_eq!(ls.hit_test(ls.pill_x + ls.pill_w * 0.5, ls.pill_y + ls.pill_h * 0.5), Some("slider"));
-        assert_eq!(ls.volume_from_y(ls.track_top), 100);
-        assert_eq!(ls.volume_from_y(ls.track_bot), 0);
-        let mid = ls.volume_from_y((ls.track_top + ls.track_bot) * 0.5);
+        assert_eq!(l.h, ls.h, "height stays identical when slider expands inline");
+        assert_eq!(ls.hit_test((ls.track_left + ls.track_right) * 0.5, ls.pill_y + ls.pill_h * 0.5), Some("slider"));
+        assert_eq!(ls.volume_from_x(ls.track_left), 0);
+        assert_eq!(ls.volume_from_x(ls.track_right), 100);
+        let mid = ls.volume_from_x((ls.track_left + ls.track_right) * 0.5);
         assert!((49..=51).contains(&mid));
     }
 
     #[test]
     fn render_active_and_inactive() {
-        let pip = RECT { left: 0, top: 0, right: 360, bottom: 640 };
+        let pip = RECT { left: 0, top: 0, right: 400, bottom: 225 };
         let l = Layout::for_pip(pip, 96, FLAG_OPEN | FLAG_CAN_LIKE | FLAG_CAN_SAVE, true).unwrap();
         let off = render(&l, FLAG_OPEN | FLAG_CAN_LIKE | FLAG_CAN_SAVE, 75, None, None);
         let on = render(&l, FLAG_OPEN | FLAG_CAN_LIKE | FLAG_CAN_SAVE | FLAG_LIKED | FLAG_SAVED | FLAG_MUTED, 0, Some("slider"), None);
