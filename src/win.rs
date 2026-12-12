@@ -125,6 +125,247 @@ pub fn show_in_folder(file: &str) {
     let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{safe}\"")).spawn();
 }
 
+/// Pick a file to open or save (JSON backup/restore).
+pub fn pick_json_file(owner: isize, save: bool) -> Option<String> {
+    use windows::Win32::UI::Shell::{FileSaveDialog, IFileSaveDialog, FOS_OVERWRITEPROMPT};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    unsafe {
+        let name = HSTRING::from("JSON files");
+        let spec = HSTRING::from("*.json");
+        let filters = [COMDLG_FILTERSPEC { pszName: windows::core::PCWSTR(name.as_ptr()), pszSpec: windows::core::PCWSTR(spec.as_ptr()) }];
+        if save {
+            let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let _ = dlg.SetFileTypes(&filters);
+            let _ = dlg.SetDefaultExtension(&HSTRING::from("json"));
+            let _ = dlg.SetFileName(&HSTRING::from("rotmaxxing-backup.json"));
+            let opts = dlg.GetOptions().ok()?;
+            let _ = dlg.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT);
+            dlg.Show(Some(HWND(owner as _))).ok()?;
+            let item = dlg.GetResult().ok()?;
+            Some(take_pwstr(item.GetDisplayName(SIGDN_FILESYSPATH).ok()?))
+        } else {
+            let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let _ = dlg.SetFileTypes(&filters);
+            let opts = dlg.GetOptions().ok()?;
+            let _ = dlg.SetOptions(opts | FOS_FORCEFILESYSTEM);
+            dlg.Show(Some(HWND(owner as _))).ok()?;
+            let item = dlg.GetResult().ok()?;
+            Some(take_pwstr(item.GetDisplayName(SIGDN_FILESYSPATH).ok()?))
+        }
+    }
+}
+
+/// Force Windows 10/11 dark titlebar regardless of system light/dark mode.
+pub fn set_dark_titlebar(hwnd: isize) {
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(hwnd: HWND, attr: u32, val: *const std::ffi::c_void, cb: u32) -> i32;
+    }
+    let on: i32 = 1;
+    unsafe {
+        // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 2004+ / Win11), 19 = older Win10
+        let _ = DwmSetWindowAttribute(HWND(hwnd as _), 20, &on as *const i32 as *const _, 4);
+        let _ = DwmSetWindowAttribute(HWND(hwnd as _), 19, &on as *const i32 as *const _, 4);
+    }
+}
+
+/// Ensure only one instance per profile runs. Returns `Some(handle)` if this
+/// is the first instance, or `None` after focusing the existing window.
+pub fn acquire_single_instance(profile: &str) -> Option<isize> {
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+    let name = HSTRING::from(format!("Local\\RotMaxxing.SingleInstance.{profile}"));
+    unsafe {
+        let Ok(h) = CreateMutexW(None, false, &name) else { return Some(0) };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(existing) = FindWindowW(None, &HSTRING::from("RotMaxxing")) {
+                if !existing.is_invalid() {
+                    let _ = ShowWindow(existing, SW_RESTORE);
+                    let _ = SetForegroundWindow(existing);
+                }
+            }
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+            return None;
+        }
+        Some(h.0 as isize)
+    }
+}
+
+/// True when running on laptop battery (AC power offline).
+pub fn on_battery() -> bool {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).is_ok() && s.ACLineStatus == 0 }
+}
+
+/// Local wall-clock time as minutes since midnight (0..1440).
+pub fn local_minutes() -> u16 {
+    let t = unsafe { GetLocalTime() };
+    t.wHour * 60 + t.wMinute
+}
+
+/// Monotonic clipboard change counter (zero allocation).
+pub fn clipboard_seq() -> u32 {
+    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
+/// Show or hide the window in the system tray, and manage global PiP hotkeys
+/// (`Ctrl+Alt+Right` Next, `Ctrl+Alt+Left` Prev, `Ctrl+Alt+P` Play/Pause,
+/// `Ctrl+Alt+L` Like) on a dedicated hidden Win32 helper window.
+static HELPER_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static HELPER_CB: std::sync::OnceLock<Box<dyn Fn(&'static str) + Send + Sync>> = std::sync::OnceLock::new();
+
+const WM_TRAY_CB: u32 = 0x8000 + 42;
+const WM_SET_TRAY: u32 = 0x8000 + 43;
+const WM_SET_HOTKEYS: u32 = 0x8000 + 44;
+
+pub fn init_helper(cb: impl Fn(&'static str) + Send + Sync + 'static) {
+    if HELPER_CB.set(Box::new(cb)).is_err() {
+        return;
+    }
+    std::thread::spawn(|| unsafe {
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DispatchMessageW, GetMessageW, RegisterClassW, TranslateMessage,
+            MSG, WNDCLASSW,
+        };
+        let Ok(hinst) = GetModuleHandleW(None) else { return };
+        let cls = w!("RotMaxxingHelperWnd");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(helper_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: cls,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let Ok(hwnd) = CreateWindowExW(Default::default(), cls, PCWSTR::null(), Default::default(), 0, 0, 0, 0, None, None, Some(hinst.into()), None) else {
+            return;
+        };
+        HELPER_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+}
+
+pub fn set_tray_icon(main_hwnd: isize, show: bool) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, ShowWindow, SW_HIDE, SW_RESTORE};
+    let h = HELPER_HWND.load(Ordering::SeqCst);
+    unsafe {
+        if h != 0 {
+            let _ = PostMessageW(Some(HWND(h as _)), WM_SET_TRAY, WPARAM(show as usize), LPARAM(0));
+        }
+        let _ = ShowWindow(HWND(main_hwnd as _), if show { SW_HIDE } else { SW_RESTORE });
+    }
+}
+
+pub fn set_global_hotkeys(on: bool) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+    let h = HELPER_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as _)), WM_SET_HOTKEYS, WPARAM(on as usize), LPARAM(0));
+        }
+    }
+}
+
+unsafe extern "system" fn helper_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
+    };
+    use windows::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DefWindowProcW, GetSystemMetrics, LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTCOLOR,
+        SM_CXSMICON, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
+    };
+    match msg {
+        WM_SET_TRAY => {
+            let show = wparam.0 != 0;
+            let mut nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: 1,
+                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+                uCallbackMessage: WM_TRAY_CB,
+                ..Default::default()
+            };
+            unsafe {
+                if show {
+                    if let Ok(m) = GetModuleHandleW(None) {
+                        let cx = GetSystemMetrics(SM_CXSMICON);
+                        if let Ok(h) = LoadImageW(Some(m.into()), windows::core::PCWSTR(1 as _), IMAGE_ICON, cx, cx, LR_DEFAULTCOLOR) {
+                            nid.hIcon = HICON(h.0);
+                        }
+                    }
+                    for (dst, src) in nid.szTip.iter_mut().zip("RotMaxxing (click to restore)".encode_utf16()) {
+                        *dst = src;
+                    }
+                    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+                } else {
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TRAY_CB => {
+            let ev = (lparam.0 & 0xFFFF) as u32;
+            if ev == WM_LBUTTONUP || ev == WM_RBUTTONUP {
+                if let Some(cb) = HELPER_CB.get() {
+                    cb("tray_restore");
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SET_HOTKEYS => {
+            let on = wparam.0 != 0;
+            let mods = HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0);
+            unsafe {
+                for id in 1..=4 {
+                    let _ = UnregisterHotKey(Some(hwnd), id);
+                }
+                if on {
+                    let _ = RegisterHotKey(Some(hwnd), 1, mods, 0x27); // Ctrl+Alt+Right: next
+                    let _ = RegisterHotKey(Some(hwnd), 2, mods, 0x25); // Ctrl+Alt+Left: prev
+                    let _ = RegisterHotKey(Some(hwnd), 3, mods, b'P' as u32); // Ctrl+Alt+P: play/pause
+                    let _ = RegisterHotKey(Some(hwnd), 4, mods, b'L' as u32); // Ctrl+Alt+L: like
+                }
+            }
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            let act = match wparam.0 {
+                1 => Some("hk_next"),
+                2 => Some("hk_prev"),
+                3 => Some("hk_playpause"),
+                4 => Some("hk_like"),
+                _ => None,
+            };
+            if let (Some(a), Some(cb)) = (act, HELPER_CB.get()) {
+                cb(a);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
 pub fn pick_folder(owner: isize, start: &str) -> Option<String> {
     unsafe {
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;

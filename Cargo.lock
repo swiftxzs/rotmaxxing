@@ -513,17 +513,10 @@ dependencies = [
  "ahash",
  "ecolor",
  "emath",
- "epaint_default_fonts",
  "nohash-hasher",
  "parking_lot",
  "profiling",
 ]
-
-[[package]]
-name = "epaint_default_fonts"
-version = "0.31.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc7e7a64c02cf7a5b51e745a9e45f60660a286f151c238b9d397b3e923f5082f"
 
 [[package]]
 name = "equivalent"
@@ -1729,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "rotmaxxing"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "egui",
  "serde",

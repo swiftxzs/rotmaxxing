@@ -37,6 +37,9 @@ pub struct Item {
     /// File name stem for pictures, e.g. "nasa - DgqSvVqn29N".
     #[serde(default)]
     pub name: String,
+    /// Extract audio only (MP3) via yt-dlp.
+    #[serde(default)]
+    pub audio_only: bool,
     #[serde(skip)]
     cookies: Option<String>,
 }
@@ -98,7 +101,7 @@ impl Downloads {
         self.inner.lock().unwrap().items.clone()
     }
 
-    pub fn add(&self, url: String, platform: Option<String>, cookies: Option<String>, dir: PathBuf, ytdlp_custom: String) {
+    pub fn add(&self, url: String, platform: Option<String>, cookies: Option<String>, dir: PathBuf, ytdlp_custom: String, audio_only: bool) {
         {
             let mut g = self.inner.lock().unwrap();
             g.items.insert(0, Item {
@@ -107,6 +110,7 @@ impl Downloads {
                 platform,
                 status: "queued".into(),
                 added: now_ms(),
+                audio_only,
                 cookies,
                 ..Default::default()
             });
@@ -189,7 +193,7 @@ impl Downloads {
                 }
                 let Some(it) = g.items.iter_mut().rev().find(|i| i.status == "queued") else { return };
                 it.status = "running".into();
-                let job = (it.id.clone(), it.url.clone(), it.cookies.take(), it.media.clone(), it.name.clone());
+                let job = (it.id.clone(), it.url.clone(), it.cookies.take(), it.media.clone(), it.name.clone(), it.audio_only);
                 g.running += 1;
                 job
             };
@@ -199,13 +203,13 @@ impl Downloads {
             std::thread::spawn(move || {
                 let result = if job.3.is_empty() {
                     let had_cookies = job.2.is_some();
-                    match me.run(&job.0, &job.1, job.2, &dir, &custom) {
+                    match me.run(&job.0, &job.1, job.2, &dir, &custom, job.5) {
                         // The sites sometimes refuse yt-dlp's requests when they carry
                         // the app's cookies (Instagram 401, TikTok 403) while serving
                         // the same public post without them.
                         Err(e) if had_cookies && (e.contains("HTTP Error 401") || e.contains("HTTP Error 403")) => {
                             me.update(&job.0, |it| it.percent = 0.0);
-                            me.run(&job.0, &job.1, None, &dir, &custom)
+                            me.run(&job.0, &job.1, None, &dir, &custom, job.5)
                                 .map_err(|e2| if e2.contains("HTTP Error 40") || e2.to_ascii_lowercase().contains("login") { format!("{e2} (the site refused this download, signed in or not)") } else { e2 })
                         }
                         r => r,
@@ -316,7 +320,7 @@ impl Downloads {
         Ok(b)
     }
 
-    fn run(&self, id: &str, url: &str, cookies: Option<String>, dir: &Path, custom: &str) -> Result<(), String> {
+    fn run(&self, id: &str, url: &str, cookies: Option<String>, dir: &Path, custom: &str, audio_only: bool) -> Result<(), String> {
         let bin = self.ytdlp_or_fetch(id, custom)?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let cookie_file = match cookies {
@@ -341,6 +345,9 @@ impl Downloads {
             "-o", "%(uploader,channel,uploader_id|unknown)s - %(title).80B [%(id)s].%(ext)s",
         ]);
         cmd.arg("-P").arg(dir);
+        if audio_only {
+            cmd.args(["-x", "--audio-format", "mp3"]);
+        }
         if let Some(c) = &cookie_file {
             cmd.arg("--cookies").arg(c);
         }

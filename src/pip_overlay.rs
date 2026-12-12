@@ -21,7 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetTimer,
     SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG,
     SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_MOUSEWHEEL, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 const FLAG_OPEN: u8 = 1 << 0;
@@ -84,10 +85,8 @@ impl Layout {
     fn for_pip(pip: RECT, dpi: u32, flags: u8) -> Option<Self> {
         let has_like = flags & FLAG_CAN_LIKE != 0;
         let has_save = flags & FLAG_CAN_SAVE != 0;
-        let count = (has_like as i32) + (has_save as i32);
-        if count == 0 {
-            return None;
-        }
+        // Always include the quick Download button whenever PiP is open.
+        let count = (has_like as i32) + (has_save as i32) + 1;
         let scale = (dpi.max(96) as f32) / 96.0;
         let btn_d = (34.0 * scale).round();
         let gap = (8.0 * scale).round();
@@ -109,7 +108,7 @@ impl Layout {
         (cx, cy)
     }
 
-    /// Returns `Some("like")` or `Some("save")` if `(lx, ly)` (local coords) hits a button.
+    /// Returns `Some("like")`, `Some("save")`, or `Some("download")` if `(lx, ly)` hits a button.
     fn hit_test(&self, lx: f32, ly: f32) -> Option<&'static str> {
         let r = self.btn_d * 0.5 + 2.0;
         let mut idx = 0usize;
@@ -125,6 +124,11 @@ impl Layout {
             if (lx - cx).hypot(ly - cy) <= r {
                 return Some("save");
             }
+            idx += 1;
+        }
+        let (cx, cy) = self.slot_center(idx);
+        if (lx - cx).hypot(ly - cy) <= r {
+            return Some("download");
         }
         None
     }
@@ -232,6 +236,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             }
             tick(hwnd, true);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16) as i16;
+            if let Some(cb) = ON_ACTION.get() {
+                cb(if delta > 0 { "vol_up" } else { "vol_down" });
+            }
             LRESULT(0)
         }
         WM_TIMER | WM_SYNC => {
@@ -343,8 +354,8 @@ fn tick(hwnd: HWND, force: bool) {
         return;
     }
 
-    let hover_id = match st.hover { Some("like") => 1, Some("save") => 2, _ => 0 };
-    let press_id = match st.pressed { Some("like") => 1, Some("save") => 2, _ => 0 };
+    let hover_id = match st.hover { Some("like") => 1, Some("save") => 2, Some("download") => 3, _ => 0 };
+    let press_id = match st.pressed { Some("like") => 1, Some("save") => 2, Some("download") => 3, _ => 0 };
     let key = (layout.x, layout.y, layout.w, layout.h, flags, alpha_u8, hover_id, press_id);
 
     if force || !st.visible || key != st.last_key {
@@ -479,6 +490,14 @@ fn sd_bookmark(px: f32, py: f32, hw: f32, hh: f32, r_top: f32) -> f32 {
     sd_box.max(sd_notch)
 }
 
+/// Distance from point `(px, py)` to line segment `(ax, ay)-(bx, by)`.
+fn sd_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (pax, pay) = (px - ax, py - ay);
+    let (bax, bay) = (bx - ax, by - ay);
+    let h = ((pax * bax + pay * bay) / (bax * bax + bay * bay).max(1e-6)).clamp(0.0, 1.0);
+    (pax - bax * h).hypot(pay - bay * h)
+}
+
 fn render(layout: &Layout, flags: u8, hover: Option<&'static str>, pressed: Option<&'static str>) -> Vec<u32> {
     let w = layout.w as usize;
     let h = layout.h as usize;
@@ -486,7 +505,7 @@ fn render(layout: &Layout, flags: u8, hover: Option<&'static str>, pressed: Opti
     let radius = layout.btn_d * 0.5;
     let stroke = (1.75 * layout.scale).max(1.4);
 
-    let mut buttons: Vec<(&'static str, f32, f32, bool)> = Vec::with_capacity(2);
+    let mut buttons: Vec<(&'static str, f32, f32, bool)> = Vec::with_capacity(3);
     let mut idx = 0usize;
     if layout.has_like {
         let (cx, cy) = layout.slot_center(idx);
@@ -496,7 +515,10 @@ fn render(layout: &Layout, flags: u8, hover: Option<&'static str>, pressed: Opti
     if layout.has_save {
         let (cx, cy) = layout.slot_center(idx);
         buttons.push(("save", cx, cy, flags & FLAG_SAVED != 0));
+        idx += 1;
     }
+    let (dcx, dcy) = layout.slot_center(idx);
+    buttons.push(("download", dcx, dcy, false));
 
     for py_i in 0..h {
         let py = py_i as f32 + 0.5;
@@ -543,7 +565,7 @@ fn render(layout: &Layout, flags: u8, hover: Option<&'static str>, pressed: Opti
                     } else {
                         ((stroke * 0.5 - sd.abs() + 0.5).clamp(0.0, 1.0), [1.0, 1.0, 1.0])
                     }
-                } else {
+                } else if kind == "save" {
                     let hw = layout.btn_d * 0.175;
                     let hh = layout.btn_d * 0.235;
                     let r_top = 1.8 * layout.scale;
@@ -553,6 +575,17 @@ fn render(layout: &Layout, flags: u8, hover: Option<&'static str>, pressed: Opti
                     } else {
                         ((stroke * 0.5 - sd.abs() + 0.5).clamp(0.0, 1.0), [1.0, 1.0, 1.0])
                     }
+                } else {
+                    // Download arrow + tray bar.
+                    let s = layout.btn_d * 0.22;
+                    let dx = px - cx;
+                    let dy = py - cy;
+                    let d1 = sd_seg(dx, dy, 0.0, -s, 0.0, s * 0.55);
+                    let d2 = sd_seg(dx, dy, -s * 0.65, -s * 0.05, 0.0, s * 0.6);
+                    let d3 = sd_seg(dx, dy, s * 0.65, -s * 0.05, 0.0, s * 0.6);
+                    let d4 = sd_seg(dx, dy, -s * 0.85, s * 1.05, s * 0.85, s * 1.05);
+                    let d = d1.min(d2).min(d3).min(d4);
+                    ((stroke * 0.55 - d + 0.5).clamp(0.0, 1.0), [1.0, 1.0, 1.0])
                 };
                 if icon_cov > 0.0 {
                     col = blend_over(col, [icon_rgb[0], icon_rgb[1], icon_rgb[2], icon_cov]);

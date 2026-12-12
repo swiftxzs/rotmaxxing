@@ -20,12 +20,18 @@ pub struct UiState {
     pub address_editing: bool,
     pub focus_address: bool,
     pub dl_input: String,
+    pub dl_audio_only: bool,
     pub ytdlp_status: Option<(String, String)>, // (version, path)
     pub ytdlp_busy: bool,
     pub ytdlp_progress: f32,
     pub update_status: String,
     pub update_busy: bool,
     pub toast: Option<(String, Instant)>,
+    pub muted_kw_buf: String,
+    pub proxy_buf: String,
+    pub quiet_start_buf: String,
+    pub quiet_end_buf: String,
+    pub bufs_init: bool,
 }
 
 impl UiState {
@@ -36,6 +42,9 @@ impl UiState {
 
 pub struct UiSnapshot<'a> {
     pub page: &'static str,
+    pub split_view: bool,
+    pub always_on_top: bool,
+    pub speed: f32,
     pub url: &'a str,
     pub loading: bool,
     pub can_back: bool,
@@ -45,28 +54,39 @@ pub struct UiSnapshot<'a> {
     pub usage_days: &'a Value,
     pub limit_minutes: u64,
     pub limit_shown: bool,
+    pub limit_reason: &'a str,
     pub bar_color: Option<&'a str>,
     pub settings: &'a Value,
     pub downloads: &'a [Item],
+    pub history: &'a [(String, String)], // (platform, url)
     pub download_dir: &'a str,
+    pub profile: &'a str,
     pub update: Option<&'a Release>,
 }
 
 pub enum UiCmd {
     Show(&'static str),
+    ToggleSplit,
+    ToggleTopmost,
+    CycleSpeed,
     Nav(&'static str),
     Go(String),
     DownloadCurrent,
-    DownloadUrl(String),
+    DownloadUrl(String, bool),
     DownloadCancel(String),
     DownloadRetry(String),
     DownloadClear,
+    ClearHistory,
     ShowFile(String),
     OpenDownloadDir,
     Pip,
     OpenExternal,
     SetSetting(Value),
     ChooseDownloadDir,
+    ClearCache,
+    ExportBackup,
+    ImportBackup,
+    OpenCustomCss,
     YtdlpFetch,
     UpdateCheck,
     UpdateInstall,
@@ -120,7 +140,15 @@ fn feed_of(url: &str) -> Option<&'static str> {
 
 pub fn draw(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>) -> Vec<UiCmd> {
     let mut cmds = Vec::new();
-    let is_site = snap.page == "tiktok" || snap.page == "instagram";
+    let is_site = snap.page == "tiktok" || snap.page == "instagram" || snap.split_view;
+
+    if !state.bufs_init {
+        state.muted_kw_buf = snap.settings["filters"]["mutedKeywords"].as_str().unwrap_or("").to_string();
+        state.proxy_buf = snap.settings["proxyServer"].as_str().unwrap_or("").to_string();
+        state.quiet_start_buf = snap.settings["quietStart"].as_str().unwrap_or("").to_string();
+        state.quiet_end_buf = snap.settings["quietEnd"].as_str().unwrap_or("").to_string();
+        state.bufs_init = true;
+    }
 
     // Keep address bar synced when not editing.
     if !state.address_editing {
@@ -164,18 +192,28 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>) -> 
             let win_w = ui.available_width();
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.horizontal_centered(|ui| {
-                // Site switcher
+                // Site switcher + Split view toggle
                 let show_labels = win_w > 1100.0;
                 for (id, lbl) in [("tiktok", "TikTok"), ("instagram", "Instagram")] {
-                    let active = snap.page == id;
+                    let active = !snap.split_view && snap.page == id;
                     let text = if show_labels { lbl } else if id == "tiktok" { "TT" } else { "IG" };
                     let btn = egui::Button::new(RichText::new(text).size(12.0).color(if active { fg } else { muted }))
                         .fill(if active { surface2 } else { Color32::TRANSPARENT })
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(7))
-                        .min_size(Vec2::new(if show_labels { 64.0 } else { 32.0 }, 28.0));
+                        .min_size(Vec2::new(if show_labels { 60.0 } else { 30.0 }, 28.0));
                     if ui.add(btn).clicked() {
                         cmds.push(UiCmd::Show(id));
+                    }
+                }
+                if win_w > 880.0 {
+                    let b = egui::Button::new(RichText::new("Split").size(11.5).color(if snap.split_view { fg } else { muted }))
+                        .fill(if snap.split_view { surface2 } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(7))
+                        .min_size(Vec2::new(40.0, 28.0));
+                    if ui.add(b).on_hover_text("Split view: TikTok + Instagram (Ctrl+Shift+V)").clicked() {
+                        cmds.push(UiCmd::ToggleSplit);
                     }
                 }
 
@@ -225,6 +263,7 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>) -> 
                 // Right-side controls width estimate so the address bar fills the exact remaining space.
                 let active_dls = snap.downloads.iter().filter(|d| d.status == "running" || d.status == "queued").count();
                 let mut right_w = 152.0; // download + pip + ext + sep + dl-tab + settings-tab
+                if win_w > 1100.0 { right_w += 72.0; } // speed + pin
                 if win_w > 900.0 { right_w += 48.0; } // shield
                 if win_w > 1000.0 { right_w += 72.0; } // usage
                 if snap.update.is_some() { right_w += 112.0; }
@@ -260,6 +299,27 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>) -> 
                     });
 
                 // Site action buttons
+                if win_w > 1100.0 && is_site {
+                    let spd = format!("{}x", if (snap.speed - snap.speed.round()).abs() < 0.05 { format!("{:.0}", snap.speed) } else { format!("{:.1}", snap.speed) });
+                    let sb = egui::Button::new(RichText::new(spd).size(11.5).color(if (snap.speed - 1.0).abs() > 0.05 { fg } else { muted }))
+                        .fill(if (snap.speed - 1.0).abs() > 0.05 { surface2 } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(7))
+                        .min_size(Vec2::new(32.0, 28.0));
+                    if ui.add(sb).on_hover_text("Playback speed (1x / 1.5x / 2x) · Hold Space for 2x").clicked() {
+                        cmds.push(UiCmd::CycleSpeed);
+                    }
+                }
+                if win_w > 1100.0 {
+                    let pb = egui::Button::new(RichText::new("Pin").size(11.5).color(if snap.always_on_top { fg } else { muted }))
+                        .fill(if snap.always_on_top { surface2 } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(7))
+                        .min_size(Vec2::new(32.0, 28.0));
+                    if ui.add(pb).on_hover_text("Always on top (Ctrl+Shift+T)").clicked() {
+                        cmds.push(UiCmd::ToggleTopmost);
+                    }
+                }
                 if dock_icon_btn(ui, DockIcon::Download, "Download this post (Ctrl+D)", is_site, fg, muted, surface2) {
                     cmds.push(UiCmd::DownloadCurrent);
                 }
@@ -489,7 +549,7 @@ fn draw_downloads(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_
 
                     // Paste URL form
                     ui.horizontal(|ui| {
-                        let w = (ui.available_width() - 92.0).max(160.0);
+                        let w = (ui.available_width() - 180.0).max(160.0);
                         let resp = Frame::new()
                             .fill(PANEL)
                             .stroke(Stroke::new(1.0_f32, LINE))
@@ -504,10 +564,11 @@ fn draw_downloads(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_
                                 )
                             })
                             .inner;
+                        ui.checkbox(&mut state.dl_audio_only, RichText::new("MP3").size(12.0).color(MUTED));
                         let submit = primary_btn(ui, "Download").clicked()
                             || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                         if submit && !state.dl_input.trim().is_empty() {
-                            cmds.push(UiCmd::DownloadUrl(state.dl_input.trim().to_string()));
+                            cmds.push(UiCmd::DownloadUrl(state.dl_input.trim().to_string(), state.dl_audio_only));
                             state.dl_input.clear();
                         }
                     });
@@ -600,6 +661,32 @@ fn draw_downloads(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_
                             ui.add_space(6.0);
                         }
                     }
+
+                    // Recently watched history
+                    if !snap.history.is_empty() {
+                        ui.add_space(22.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("RECENTLY WATCHED").size(11.5).strong().color(MUTED));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if small_ghost_btn(ui, "Clear").clicked() {
+                                    cmds.push(UiCmd::ClearHistory);
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        card(ui, |ui| {
+                            for (idx, (plat, url)) in snap.history.iter().take(20).enumerate() {
+                                if idx > 0 { card_sep(ui); }
+                                ui.horizontal(|ui| {
+                                    let tag = if plat == "instagram" { "IG" } else { "TT" };
+                                    ui.label(RichText::new(tag).size(11.0).strong().color(MUTED));
+                                    if ui.link(RichText::new(url).size(12.0).color(TEXT)).clicked() {
+                                        cmds.push(UiCmd::Go(url.clone()));
+                                    }
+                                });
+                            }
+                        });
+                    }
                 });
             });
         });
@@ -638,10 +725,39 @@ fn draw_settings(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>
                         toggle_row(ui, "Auto next", Some("When a video or reel ends, go on to the next post"), snap.settings["filters"]["autoAdvance"].as_bool().unwrap_or(false), |b| {
                             cmds.push(UiCmd::SetSetting(json!({ "filters": { "autoAdvance": b } })));
                         });
+                        card_sep(ui);
+                        toggle_row(ui, "Pause when window loses focus", Some("Keeps playing if PiP is open"), snap.settings["pauseOnBlur"].as_bool().unwrap_or(false), |b| {
+                            cmds.push(UiCmd::SetSetting(json!({ "pauseOnBlur": b })));
+                        });
+                        card_sep(ui);
+                        toggle_row(ui, "Mute when window loses focus", Some("Keeps sound if PiP is open"), snap.settings["muteOnBlur"].as_bool().unwrap_or(false), |b| {
+                            cmds.push(UiCmd::SetSetting(json!({ "muteOnBlur": b })));
+                        });
+                        card_sep(ui);
+                        let vol_cap = snap.settings["filters"]["volumeCap"].as_u64().unwrap_or(100);
+                        number_row_range(ui, "Volume cap", Some("Prevents sites from blasting audio at 100%"), vol_cap, 0..=100, "%", |v| {
+                            cmds.push(UiCmd::SetSetting(json!({ "filters": { "volumeCap": v } })));
+                        });
+                        card_sep(ui);
+                        toggle_row(ui, "Minimize to system tray", Some("Hide taskbar icon when minimized (great with PiP)"), snap.settings["minimizeToTray"].as_bool().unwrap_or(false), |b| {
+                            cmds.push(UiCmd::SetSetting(json!({ "minimizeToTray": b })));
+                        });
+                        card_sep(ui);
+                        toggle_row(ui, "Global PiP hotkeys", Some("Ctrl+Alt+←/→ prev/next, Ctrl+Alt+P play/pause, Ctrl+Alt+L like"), snap.settings["globalHotkeys"].as_bool().unwrap_or(false), |b| {
+                            cmds.push(UiCmd::SetSetting(json!({ "globalHotkeys": b })));
+                        });
+                        card_sep(ui);
+                        toggle_row(ui, "Clipboard link watcher", Some("Notify when you copy a TikTok or Instagram link"), snap.settings["clipboardWatcher"].as_bool().unwrap_or(false), |b| {
+                            cmds.push(UiCmd::SetSetting(json!({ "clipboardWatcher": b })));
+                        });
+                        card_sep(ui);
+                        toggle_row(ui, "Discord Rich Presence", Some("Show active site on Discord"), snap.settings["discordRpc"].as_bool().unwrap_or(false), |b| {
+                            cmds.push(UiCmd::SetSetting(json!({ "discordRpc": b })));
+                        });
                     });
 
-                    // ---- Memory ----
-                    section_heading(ui, "MEMORY");
+                    // ---- Memory & System ----
+                    section_heading(ui, "MEMORY & SYSTEM");
                     card(ui, |ui| {
                         toggle_row(ui, "Sleep background tab", Some("Suspends the inactive site so Windows can reclaim RAM"), snap.settings["sleepHidden"].as_bool().unwrap_or(true), |b| {
                             cmds.push(UiCmd::SetSetting(json!({ "sleepHidden": b })));
@@ -658,6 +774,40 @@ fn draw_settings(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>
                         card_sep(ui);
                         toggle_row(ui, "Low memory mode", Some("Smaller browser caches. Applies on next launch."), snap.settings["lowMemory"].as_bool().unwrap_or(true), |b| {
                             cmds.push(UiCmd::SetSetting(json!({ "lowMemory": b })));
+                        });
+                        card_sep(ui);
+                        toggle_row(ui, "Battery saver", Some("Tightens background tab unload to 2 min on laptop battery"), snap.settings["batterySaver"].as_bool().unwrap_or(true), |b| {
+                            cmds.push(UiCmd::SetSetting(json!({ "batterySaver": b })));
+                        });
+                        card_sep(ui);
+                        toggle_row(ui, "Disable GPU acceleration", Some("Fallback for older laptops or GPU flicker (next launch)"), snap.settings["disableGpu"].as_bool().unwrap_or(false), |b| {
+                            cmds.push(UiCmd::SetSetting(json!({ "disableGpu": b })));
+                        });
+                        card_sep(ui);
+                        ui.horizontal(|ui| {
+                            setting_label(ui, "Proxy server", Some("Optional, e.g. http://127.0.0.1:7890 (next launch)"));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let resp = ui.add(TextEdit::singleline(&mut state.proxy_buf).desired_width(180.0).hint_text("None"));
+                                if resp.lost_focus() {
+                                    cmds.push(UiCmd::SetSetting(json!({ "proxyServer": state.proxy_buf.trim() })));
+                                }
+                            });
+                        });
+                        card_sep(ui);
+                        action_row(ui, "WebView2 cache", Some("Clears cached videos/images without signing you out"), "Clear cache", false, || {
+                            cmds.push(UiCmd::ClearCache);
+                        });
+                        card_sep(ui);
+                        action_row(ui, "Custom CSS", Some("Edit %APPDATA%\\RotMaxxing\\custom.css (applied on reload)"), "Open file", false, || {
+                            cmds.push(UiCmd::OpenCustomCss);
+                        });
+                        card_sep(ui);
+                        ui.horizontal(|ui| {
+                            setting_label(ui, "Settings & screen-time backup", Some(&format!("Active profile: {}", snap.profile)));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ghost_btn(ui, "Import").clicked() { cmds.push(UiCmd::ImportBackup); }
+                                if ghost_btn(ui, "Export").clicked() { cmds.push(UiCmd::ExportBackup); }
+                            });
                         });
                     });
 
@@ -684,6 +834,16 @@ fn draw_settings(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>
                                 cmds.push(UiCmd::SetSetting(json!({ "filters": { (*key): b } })));
                             });
                         }
+                        card_sep(ui);
+                        ui.horizontal(|ui| {
+                            setting_label(ui, "Muted keywords", Some("Comma-separated words or #hashtags to hide/skip"));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let resp = ui.add(TextEdit::singleline(&mut state.muted_kw_buf).desired_width(210.0).hint_text("#tiktokshop, #ad"));
+                                if resp.lost_focus() {
+                                    cmds.push(UiCmd::SetSetting(json!({ "filters": { "mutedKeywords": state.muted_kw_buf.trim() } })));
+                                }
+                            });
+                        });
                     });
 
                     // ---- Screen time ----
@@ -691,6 +851,21 @@ fn draw_settings(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>
                     card(ui, |ui| {
                         number_row(ui, "Daily limit", Some("Combined across both sites. 0 = off."), snap.limit_minutes, "min", |v| {
                             cmds.push(UiCmd::SetSetting(json!({ "dailyLimitMinutes": v })));
+                        });
+                        card_sep(ui);
+                        ui.horizontal(|ui| {
+                            setting_label(ui, "Quiet hours", Some("Lock feeds during a daily window (24h HH:MM, empty = off)"));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let r2 = ui.add(TextEdit::singleline(&mut state.quiet_end_buf).desired_width(54.0).hint_text("07:00"));
+                                ui.label(RichText::new("to").size(12.0).color(MUTED));
+                                let r1 = ui.add(TextEdit::singleline(&mut state.quiet_start_buf).desired_width(54.0).hint_text("23:00"));
+                                if r1.lost_focus() || r2.lost_focus() {
+                                    cmds.push(UiCmd::SetSetting(json!({
+                                        "quietStart": state.quiet_start_buf.trim(),
+                                        "quietEnd": state.quiet_end_buf.trim(),
+                                    })));
+                                }
+                            });
                         });
                         card_sep(ui);
                         draw_usage_chart(ui, snap.usage_days, snap.usage_today);
@@ -755,12 +930,16 @@ fn draw_settings(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>
                     card(ui, |ui| {
                         let items = [
                             ("Ctrl+1 / 2", "TikTok / Instagram"),
-                            ("Ctrl+3", "Downloads"),
+                            ("Ctrl+3 / ,", "Downloads / Settings"),
                             ("Ctrl+L", "Search or go to a link"),
                             ("Ctrl+D", "Download current post"),
                             ("Ctrl+Shift+P", "Picture in picture"),
-                            ("Alt+← / →", "Back / forward"),
-                            ("Ctrl+= / - / 0", "Zoom"),
+                            ("Ctrl+Shift+T", "Always on top"),
+                            ("Ctrl+Shift+V", "Split view (both sites)"),
+                            ("Ctrl+Shift+C", "Copy clean post link"),
+                            ("Ctrl+Shift+S", "Grab full-res video frame"),
+                            ("Ctrl+Shift+H", "Clean view (hide overlays)"),
+                            ("Hold Space", "2x playback speed"),
                             ("F11", "Full screen"),
                         ];
                         egui::Grid::new("shortcuts_grid").num_columns(2).spacing([28.0, 8.0]).show(ui, |ui| {
@@ -876,7 +1055,8 @@ fn draw_limit_modal(ctx: &egui::Context, snap: &UiSnapshot<'_>, cmds: &mut Vec<U
                         ui.set_width(310.0);
                         ui.vertical_centered(|ui| {
                             let mins = (snap.usage_today.0 + snap.usage_today.1) / 60;
-                            ui.label(RichText::new("Daily limit reached").size(17.0).strong().color(TEXT));
+                            let title = if snap.limit_reason.is_empty() { "Daily limit reached" } else { snap.limit_reason };
+                            ui.label(RichText::new(title).size(17.0).strong().color(TEXT));
                             ui.add_space(6.0);
                             ui.label(RichText::new(format!("You've spent {mins} minutes on TikTok and Instagram today.")).size(13.0).color(MUTED));
                             ui.add_space(18.0);
@@ -1001,12 +1181,16 @@ fn select_row(ui: &mut Ui, title: &str, sub: Option<&str>, current: &str, option
 }
 
 fn number_row(ui: &mut Ui, title: &str, sub: Option<&str>, current: u64, unit: &str, on_change: impl FnOnce(u64)) {
+    number_row_range(ui, title, sub, current, 0..=1440, unit, on_change);
+}
+
+fn number_row_range(ui: &mut Ui, title: &str, sub: Option<&str>, current: u64, range: std::ops::RangeInclusive<u64>, unit: &str, on_change: impl FnOnce(u64)) {
     ui.horizontal(|ui| {
         setting_label(ui, title, sub);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(unit).size(12.0).color(MUTED));
             let mut val = current;
-            if ui.add(egui::DragValue::new(&mut val).range(0..=1440).speed(1)).changed() {
+            if ui.add(egui::DragValue::new(&mut val).range(range).speed(1)).changed() {
                 on_change(val);
             }
         });

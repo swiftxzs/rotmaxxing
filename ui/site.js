@@ -105,7 +105,13 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       }
     }
     r.push(`[${HIDDEN_ATTR}]{display:none!important}`);
+    r.push(`html[data-rd-clean] [data-e2e="anchoring-description-layer"],
+      html[data-rd-clean] [class*="DivActionItemContainer"],
+      html[data-rd-clean] [class*="DivVideoInfoContainer"],
+      html[data-rd-clean] article section,
+      html[data-rd-clean] article header{opacity:0!important;pointer-events:none!important;transition:opacity .15s}`);
     r.push(DL_CSS);
+    if (window.__RD_CUSTOM_CSS) r.push(String(window.__RD_CUSTOM_CSS));
     return r.join('\n');
   }
 
@@ -146,13 +152,19 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     newlyHidden++;
   }
 
-  const needsScan = () => filters.hideSponsored || (filters.hideSuggested && site === 'instagram');
+  const mutedWords = () => String(filters.mutedKeywords || '')
+    .split(/[\n,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const needsScan = () => filters.hideSponsored || (filters.hideSuggested && site === 'instagram') || mutedWords().length > 0;
 
   function scanRoot(root) {
-    shortTexts(root, 30, (node, text) => {
+    const kw = mutedWords();
+    shortTexts(root, kw.length ? 200 : 30, (node, text) => {
       if (filters.hideSponsored && SPONSORED.has(text)) hide(feedItem(node.parentElement));
       else if (filters.hideSuggested && site === 'instagram' && SUGGESTED.includes(text)) {
         hide(node.parentElement && node.parentElement.closest('article'));
+      } else if (kw.length) {
+        const low = text.toLowerCase();
+        if (kw.some((w) => low.includes(w))) hide(feedItem(node.parentElement));
       }
     });
   }
@@ -174,12 +186,19 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     }, true);
   }
   function skipTikTokAd() {
-    if (!filters.hideSponsored || document.hidden) return;
+    const kw = mutedWords();
+    if ((!filters.hideSponsored && !kw.length) || document.hidden) return;
     const layer = document.querySelector('[data-e2e="anchoring-description-layer"]');
     if (!layer) return;
-    let sponsored = false;
-    shortTexts(layer, 30, (n, t) => { if (SPONSORED.has(t)) sponsored = true; });
-    if (!sponsored || Date.now() - lastSkip < 900) return;
+    let skipIt = false;
+    shortTexts(layer, kw.length ? 200 : 30, (n, t) => {
+      if (filters.hideSponsored && SPONSORED.has(t)) skipIt = true;
+      else if (kw.length) {
+        const low = t.toLowerCase();
+        if (kw.some((w) => low.includes(w))) skipIt = true;
+      }
+    });
+    if (!skipIt || Date.now() - lastSkip < 900) return;
     const btn = (scrollDir < 0 && document.querySelector('[data-e2e="feed-navigation-prev"]:not([disabled])')) ||
       document.querySelector('[data-e2e="feed-navigation-next"]:not([disabled])');
     if (!btn) return;
@@ -879,6 +898,31 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     post(state);
   }
   window.__rdPipAction = (kind) => {
+    if (kind === 'download') {
+      if (site === 'tiktok') ttDownload();
+      else {
+        const { scope } = igScope();
+        const v = scope.querySelector('video') || document.querySelector('video');
+        if (v) igDownload(frameOf(v));
+        else post({ t: 'key', k: 'download' });
+      }
+      return 'ok';
+    }
+    if (kind === 'vol_up' || kind === 'vol_down') {
+      const m = pipMedia() || [...document.querySelectorAll('video')].find((v) => !v.__rdMirror && !v.paused);
+      if (!m) return 'none';
+      const delta = kind === 'vol_up' ? 0.1 : -0.1;
+      m.muted = false;
+      m.volume = Math.max(0, Math.min(1, +(m.volume + delta).toFixed(2)));
+      try { localStorage.setItem('rotmaxxing.vol', String(m.volume)); } catch (e) {}
+      return 'ok';
+    }
+    if (kind === 'playpause') {
+      const m = pipMedia() || [...document.querySelectorAll('video')].find((v) => !v.__rdMirror && v.readyState > 0);
+      if (!m) return 'none';
+      if (m.paused) m.play().catch(() => {}); else m.pause();
+      return 'ok';
+    }
     const a = getAction(kind);
     if (!a) return 'none';
     a.btn.click();
@@ -999,10 +1043,81 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
   addEventListener('popstate', reportUrl);
   addEventListener('hashchange', reportUrl);
 
+  // ---- Playback speed, hold-Space 2x, volume memory, clean view, frame grab ---
+  let playSpeed = 1.0;
+  let boostActive = false;
+  let boostTimer = 0;
+  const applyVideoPrefs = (v) => {
+    if (!(v instanceof HTMLVideoElement) || v.__rdMirror) return;
+    const rate = boostActive ? 2.0 : playSpeed;
+    if (Math.abs(v.playbackRate - rate) > 0.01) { try { v.playbackRate = rate; } catch (e) {} }
+    const cap = Math.max(0, Math.min(100, Number(filters.volumeCap ?? 100))) / 100;
+    let saved = null;
+    try { const s = localStorage.getItem('rotmaxxing.vol'); if (s != null) saved = parseFloat(s); } catch (e) {}
+    const targetVol = Math.min(cap, saved != null && isFinite(saved) ? saved : v.volume);
+    if (Math.abs(v.volume - targetVol) > 0.02) { try { v.volume = targetVol; } catch (e) {} }
+  };
+  window.__rdSetSpeed = (rate) => {
+    playSpeed = Math.max(0.5, Math.min(3.0, Number(rate) || 1.0));
+    document.querySelectorAll('video').forEach(applyVideoPrefs);
+  };
+  window.__rdToggleClean = () => {
+    const on = document.documentElement.toggleAttribute('data-rd-clean');
+    post({ t: 'toast', msg: on ? 'Clean view on (Ctrl+Shift+H to exit)' : 'Clean view off' });
+  };
+  window.__rdGrabFrame = () => {
+    const p = document.pictureInPictureElement;
+    const v = (p && p.__rdMirror ? window.__rdPhotoPipMirror : p)
+      || [...document.querySelectorAll('video')].filter((x) => !x.__rdMirror && x.videoWidth > 0).sort((a, b) => onScreen(b) - onScreen(a))[0];
+    if (!v || !v.videoWidth) { post({ t: 'toast', msg: 'No video frame available' }); return; }
+    try {
+      const c = document.createElement('canvas');
+      c.width = v.videoWidth; c.height = v.videoHeight;
+      c.getContext('2d').drawImage(v, 0, 0);
+      const data = c.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+      c.width = c.height = 0;
+      post({ t: 'frame', data });
+    } catch (e) {
+      post({ t: 'toast', msg: 'Could not capture frame (CORS restricted)' });
+    }
+  };
+  for (const ev of ['play', 'loadedmetadata']) {
+    document.addEventListener(ev, (e) => applyVideoPrefs(e.target), true);
+  }
+  document.addEventListener('volumechange', (e) => {
+    const v = e.target;
+    if (!(v instanceof HTMLVideoElement) || v.__rdMirror) return;
+    const cap = Math.max(0, Math.min(100, Number(filters.volumeCap ?? 100))) / 100;
+    if (v.volume > cap) { v.volume = cap; return; }
+    try { localStorage.setItem('rotmaxxing.vol', String(v.volume)); } catch (err) {}
+  }, true);
+  const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+  addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey && !isTyping(e.target)) {
+      boostTimer = setTimeout(() => {
+        boostActive = true;
+        document.querySelectorAll('video').forEach(applyVideoPrefs);
+      }, 260);
+    }
+  }, true);
+  addEventListener('keyup', (e) => {
+    if (e.code === 'Space') {
+      clearTimeout(boostTimer);
+      if (boostActive) {
+        boostActive = false;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        document.querySelectorAll('video').forEach(applyVideoPrefs);
+      }
+    }
+  }, true);
+
   // ---- Shortcuts ---------------------------------------------------------------
   const KEYS = {
     'Ctrl+1': 'tiktok', 'Ctrl+2': 'instagram', 'Ctrl+3': 'downloads', 'Ctrl+,': 'settings',
     'Ctrl+L': 'address', 'Ctrl+D': 'download', 'Ctrl+Shift+P': 'pip', 'F11': 'fullscreen',
+    'Ctrl+Shift+T': 'topmost', 'Ctrl+Shift+C': 'cleanlink', 'Ctrl+Shift+S': 'framegrab',
+    'Ctrl+Shift+H': 'cleanview', 'Ctrl+Shift+V': 'splitview',
   };
   async function pip() {
     if (document.pictureInPictureElement) return document.exitPictureInPicture();

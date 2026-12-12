@@ -51,6 +51,7 @@ pub struct EguiGdi {
 impl EguiGdi {
     pub fn new(scale: f64, width: u32, height: u32) -> Self {
         let ctx = egui::Context::default();
+        load_system_fonts(&ctx);
         configure_style(&ctx);
         let scale = scale.max(1.0) as f32;
         let mut raw = RawInput::default();
@@ -697,6 +698,26 @@ fn edge(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
     (cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
 }
 
+fn load_system_fonts(ctx: &egui::Context) {
+    let mut defs = egui::FontDefinitions::empty();
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    let fonts_dir = std::path::PathBuf::from(windir).join("Fonts");
+    for (name, file) in [
+        ("segoe", "segoeui.ttf"),
+        ("segoe_sym", "seguisym.ttf"),
+        ("arial", "arial.ttf"),
+    ] {
+        if let Ok(bytes) = std::fs::read(fonts_dir.join(file)) {
+            defs.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
+            defs.families.entry(egui::FontFamily::Proportional).or_default().push(name.into());
+            defs.families.entry(egui::FontFamily::Monospace).or_default().push(name.into());
+        }
+    }
+    if !defs.font_data.is_empty() {
+        ctx.set_fonts(defs);
+    }
+}
+
 fn configure_style(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = Color32::from_rgb(0x0E, 0x0E, 0x10);
@@ -771,7 +792,7 @@ fn map_key(k: &TaoKey<'_>) -> Option<Key> {
     }
 }
 
-fn get_clipboard() -> Option<String> {
+pub fn get_clipboard() -> Option<String> {
     unsafe {
         if OpenClipboard(None).is_err() {
             return None;
@@ -794,7 +815,7 @@ fn get_clipboard() -> Option<String> {
     }
 }
 
-fn set_clipboard(text: &str) {
+pub fn set_clipboard(text: &str) {
     unsafe {
         if OpenClipboard(None).is_err() {
             return;
