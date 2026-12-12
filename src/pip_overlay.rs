@@ -20,9 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowRect, IsIconic,
     IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetTimer,
     SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEWHEEL, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const FLAG_OPEN: u8 = 1 << 0;
@@ -52,6 +52,45 @@ pub fn wake() {
     if h != 0 {
         unsafe {
             let _ = PostMessageW(Some(HWND(h as _)), WM_SYNC, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Synchronously reposition the overlay to match `pip_rect` with zero redraw
+/// overhead — called directly from `EVENT_OBJECT_LOCATIONCHANGE` and the
+/// DWM-VSync resize spring so the overlay moves in lockstep with the PiP window.
+pub fn sync_pos_now(pip_rect: RECT, dpi: u32) {
+    let h = OVERLAY_HWND.load(Ordering::Relaxed);
+    let flags = FLAGS.load(Ordering::Relaxed);
+    if h == 0 || flags & FLAG_OPEN == 0 {
+        return;
+    }
+    let Some(layout) = Layout::for_pip(pip_rect, dpi, flags) else { return };
+    if let Ok(mut st) = STATE.try_lock() {
+        if !st.visible {
+            return;
+        }
+        if st.last_key.0 == layout.x && st.last_key.1 == layout.y && st.last_key.2 == layout.w && st.last_key.3 == layout.h {
+            return;
+        }
+        if st.last_key.2 == layout.w && st.last_key.3 == layout.h {
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(h as _),
+                    Some(HWND_TOPMOST),
+                    layout.x,
+                    layout.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+            st.last_key.0 = layout.x;
+            st.last_key.1 = layout.y;
+            st.layout = Some(layout);
+        } else {
+            drop(st);
+            wake();
         }
     }
 }
@@ -357,8 +396,16 @@ fn tick(hwnd: HWND, force: bool) {
     let hover_id = match st.hover { Some("like") => 1, Some("save") => 2, Some("download") => 3, _ => 0 };
     let press_id = match st.pressed { Some("like") => 1, Some("save") => 2, Some("download") => 3, _ => 0 };
     let key = (layout.x, layout.y, layout.w, layout.h, flags, alpha_u8, hover_id, press_id);
+    let visual_changed = !st.visible
+        || key.2 != st.last_key.2
+        || key.3 != st.last_key.3
+        || key.4 != st.last_key.4
+        || key.5 != st.last_key.5
+        || key.6 != st.last_key.6
+        || key.7 != st.last_key.7;
+    let pos_changed = key.0 != st.last_key.0 || key.1 != st.last_key.1;
 
-    if force || !st.visible || key != st.last_key {
+    if force || visual_changed {
         let pixels = render(&layout, flags, st.hover, st.pressed);
         push_layered(hwnd, layout.x, layout.y, layout.w, layout.h, alpha_u8, &pixels);
         if !st.visible {
@@ -374,7 +421,7 @@ fn tick(hwnd: HWND, force: bool) {
                 );
             }
             st.visible = true;
-        } else if key.0 != st.last_key.0 || key.1 != st.last_key.1 || key.2 != st.last_key.2 || key.3 != st.last_key.3 {
+        } else if pos_changed || key.2 != st.last_key.2 || key.3 != st.last_key.3 {
             unsafe {
                 let _ = SetWindowPos(
                     hwnd,
@@ -388,6 +435,20 @@ fn tick(hwnd: HWND, force: bool) {
             }
         }
         st.last_key = key;
+    } else if pos_changed {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                layout.x,
+                layout.y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        st.last_key.0 = layout.x;
+        st.last_key.1 = layout.y;
     }
     st.layout = Some(layout);
 }

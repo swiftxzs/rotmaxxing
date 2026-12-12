@@ -90,15 +90,18 @@ To build the per-user `.msi` (requires [WiX 5](https://wixtoolset.org/) with `Wi
 | `src/main.rs` | Window, `egui` event loop, WebView2 views, split view, tab lifecycle, screen time |
 | `src/ui.rs` | Native Rust `egui` UI (bottom dock, Settings, Downloads, History, daily limit dialog) |
 | `src/egui_gdi.rs` | Software GDI rasterizer, Segoe UI loader, and Win32 input/clipboard bridge |
-| `src/pip_overlay.rs` | Layered Win32 Like/Save/Download overlay with mouse-wheel volume |
+| `src/ipc.rs` | Typed, size-bounded IPC message parser and validator for site scripts |
+| `src/pip_overlay.rs` | Layered Win32 Like/Save/Download overlay with synchronous move tracking & wheel volume |
 | `src/win.rs` | Win32 & WebView2 bindings (blocker, dark titlebar, tray, global hotkeys, DWM-VSync PiP) |
 | `src/http.rs` | Native WinHTTP HTTPS client (HTTPS-only redirects) |
-| `src/downloads.rs` | Download queue (`yt-dlp` video/MP3, WinHTTP photos) |
+| `src/downloads.rs` | Download queue (`yt-dlp` video/MP3, WinHTTP photos, zero-wiped temp cookies) |
 | `src/update.rs` | GitHub release check, SHA-256 verified MSI download, and native `--finish-update` runner |
 | `src/discord.rs` | Optional pure-Rust Discord Rich Presence over local IPC pipe |
 | `src/platforms.rs` | Site URLs, auth hosts, and ad/tracker blocklist |
 | `src/store.rs` | JSON persistence |
-| `ui/site.js` | Injected page script (filters, keywords, PiP mirror, Like/Save, speed, volume, frame grab) |
+| `ui/common.js` | Shared page-script runtime (filters, keywords, PiP mirror, speed, volume, frame grab) |
+| `ui/tiktok.js` | TikTok-specific DOM adapter (feed filtering, photo-post PiP, Like/Save, skip) |
+| `ui/instagram.js` | Instagram-specific DOM adapter (feed filtering, Reels/carousel download, Like/Save) |
 | `installer/` | WiX `.msi` definition and build script |
 
 ## License

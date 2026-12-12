@@ -78,23 +78,28 @@ fn new_id() -> String {
 }
 
 impl Downloads {
+    /// Remove any leftover temporary cookie files (called on startup and shutdown).
+    pub fn sweep_temp_cookies(&self) {
+        if let Some(tmp_dir) = self.bin_dir.parent().map(|p| p.join("tmp")) {
+            if let Ok(entries) = std::fs::read_dir(&tmp_dir) {
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().starts_with("cookies-") {
+                        wipe_and_remove(&entry.path());
+                    }
+                }
+            }
+        }
+    }
+
     pub fn new(saved: Vec<Item>, bin_dir: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let mut items = saved;
         for it in items.iter_mut().filter(|i| i.status == "running" || i.status == "queued") {
             it.status = "error".into();
             it.error = "Interrupted when RotMaxxing closed".into();
         }
-        // Sweep any leftover temporary cookie files from an earlier crash.
-        if let Some(tmp_dir) = bin_dir.parent().map(|p| p.join("tmp")) {
-            if let Ok(entries) = std::fs::read_dir(&tmp_dir) {
-                for entry in entries.flatten() {
-                    if entry.file_name().to_string_lossy().starts_with("cookies-") {
-                        let _ = std::fs::remove_file(entry.path());
-                    }
-                }
-            }
-        }
-        Self { inner: Arc::new(Mutex::new(Inner { items, procs: HashMap::new(), cancels: HashMap::new(), running: 0 })), notify, bin_dir }
+        let dl = Self { inner: Arc::new(Mutex::new(Inner { items, procs: HashMap::new(), cancels: HashMap::new(), running: 0 })), notify, bin_dir };
+        dl.sweep_temp_cookies();
+        dl
     }
 
     pub fn items(&self) -> Vec<Item> {
@@ -503,13 +508,59 @@ mod tests {
         assert_eq!(safe_name("nasa - Dg:qS/v?"), "nasa - Dg_qS_v_");
         assert_eq!(safe_name("  "), "picture");
     }
+
+    #[test]
+    fn temp_file_wipe_and_remove_deletes_cookie_file() {
+        let dir = std::env::temp_dir().join(format!("rotmaxxing-dl-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("cookies-test.txt");
+        std::fs::write(&p, "sessionid=supersecret\n").unwrap();
+        assert!(p.exists());
+        {
+            let _tf = TempFile(Some(p.clone()));
+        }
+        assert!(!p.exists(), "TempFile drop must wipe and remove the cookie file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_temp_cookies_cleans_leftover_files() {
+        let base = std::env::temp_dir().join(format!("rotmaxxing-sweep-test-{}", std::process::id()));
+        let tmp = base.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let c1 = tmp.join("cookies-1.txt");
+        let c2 = tmp.join("cookies-2.txt");
+        let other = tmp.join("keep.txt");
+        std::fs::write(&c1, "secret1").unwrap();
+        std::fs::write(&c2, "secret2").unwrap();
+        std::fs::write(&other, "keep").unwrap();
+
+        let dl = Downloads::new(vec![], base.join("bin"), Arc::new(|| {}));
+        assert!(!c1.exists() && !c2.exists(), "Downloads::new must sweep leftover cookies-*.txt");
+        assert!(other.exists(), "Non-cookie files should not be removed");
+
+        std::fs::write(&c1, "secret3").unwrap();
+        dl.sweep_temp_cookies();
+        assert!(!c1.exists(), "sweep_temp_cookies must remove new cookies-*.txt");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+fn wipe_and_remove(path: &Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let len = (meta.len() as usize).min(2 * 1024 * 1024);
+        if len > 0 {
+            let _ = std::fs::write(path, vec![0u8; len]);
+        }
+    }
+    let _ = std::fs::remove_file(path);
 }
 
 struct TempFile(Option<PathBuf>);
 impl Drop for TempFile {
     fn drop(&mut self) {
         if let Some(p) = &self.0 {
-            let _ = std::fs::remove_file(p);
+            wipe_and_remove(p);
         }
     }
 }

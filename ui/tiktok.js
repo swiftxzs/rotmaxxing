@@ -1,0 +1,349 @@
+// TikTok website adapter: feed ad stripping, sponsored/keyword skip, download
+// buttons, Like/Save detection, and 60 fps canvas PiP mirror (video + photo).
+(() => {
+  const RD = window.__RD;
+  if (!RD || !/(^|\.)tiktok\.com$/.test(location.hostname)) return;
+  const { post, box, onScreen, largest, pathKey, parseRgb, closestVisible, shortTexts, makeButton, SPONSORED, getFilters, mutedWords } = RD;
+
+  // ---- Strip sponsored items from TikTok feed JSON before they load ---------
+  const isTikTokAd = (it) => !!it && typeof it === 'object' && !!(
+    it.isAd || it.is_ad || it.isAdVirtual || it.adAuthorization || it.ad_info || it.adInfo ||
+    it.brandOrganicType || it.commerceInfo?.adSource || it.adLabelVersion);
+  const FEED_API = /\/api\/(recommend|preload|following|repost|related|explore)\/item_list|\/api\/(foryou|feed)\b/;
+  window.__rdAds = { dropped: 0, seen: 0, sample: [] };
+  function cleanFeed(text) {
+    if (!getFilters().hideSponsored || typeof text !== 'string' || text.indexOf('itemList') < 0) return text;
+    try {
+      const data = JSON.parse(text);
+      const list = data.itemList || data.item_list;
+      if (!Array.isArray(list)) return text;
+      const kept = list.filter((it) => !isTikTokAd(it));
+      window.__rdAds.seen += list.length;
+      const n = list.length - kept.length;
+      if (!n) return text;
+      window.__rdAds.dropped += n;
+      if (window.__rdAds.sample.length < 10) {
+        list.filter(isTikTokAd).slice(0, 3).forEach((it) => window.__rdAds.sample.push(Object.keys(it).filter((k) => /ad|brand|commerce/i.test(k))));
+      }
+      if (data.itemList) data.itemList = kept; else data.item_list = kept;
+      post({ t: 'hidden', n });
+      return JSON.stringify(data);
+    } catch (e) { return text; }
+  }
+  const origFetch = window.fetch;
+  window.fetch = async function (input, init) {
+    const res = await origFetch.apply(this, arguments);
+    const url = typeof input === 'string' ? input : input && input.url || '';
+    if (!FEED_API.test(url) || !res.ok) return res;
+    try {
+      const text = cleanFeed(await res.clone().text());
+      return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers });
+    } catch (e) { return res; }
+  };
+  const XHR = XMLHttpRequest.prototype;
+  const origOpen = XHR.open;
+  XHR.open = function (method, url) { this.__rdFeed = FEED_API.test(String(url)); return origOpen.apply(this, arguments); };
+  for (const prop of ['responseText', 'response']) {
+    const d = Object.getOwnPropertyDescriptor(XHR, prop);
+    Object.defineProperty(XHR, prop, { configurable: true, get() {
+      const v = d.get.call(this);
+      if (!this.__rdFeed || this.readyState !== 4) return v;
+      if (this.__rdClean === undefined) {
+        const raw = typeof v === 'string' ? v : this.responseType === 'json' && v ? JSON.stringify(v) : null;
+        this.__rdClean = raw == null ? null : cleanFeed(raw);
+      }
+      if (this.__rdClean == null) return v;
+      return prop === 'response' && this.responseType === 'json' ? JSON.parse(this.__rdClean) : this.__rdClean;
+    } });
+  }
+
+  // ---- Skip sponsored / muted-keyword overlay posts -------------------------
+  let scrollDir = 1, lastSkip = 0;
+  function trackDirection() {
+    addEventListener('keydown', (e) => { if (e.key === 'ArrowUp') scrollDir = -1; else if (e.key === 'ArrowDown') scrollDir = 1; }, true);
+    addEventListener('wheel', (e) => { if (e.deltaY) scrollDir = e.deltaY < 0 ? -1 : 1; }, { capture: true, passive: true });
+    addEventListener('click', (e) => {
+      const b = e.isTrusted && e.target.closest && e.target.closest('[data-e2e^="feed-navigation-"]');
+      if (b) scrollDir = b.getAttribute('data-e2e').endsWith('prev') ? -1 : 1;
+    }, true);
+  }
+  function skipTikTokAd() {
+    const f = getFilters();
+    const kw = mutedWords();
+    if ((!f.hideSponsored && !kw.length) || document.hidden) return;
+    const layer = document.querySelector('[data-e2e="anchoring-description-layer"]');
+    if (!layer) return;
+    let skipIt = false;
+    shortTexts(layer, kw.length ? 200 : 30, (n, t) => {
+      if (f.hideSponsored && SPONSORED.has(t)) skipIt = true;
+      else if (kw.length) { const low = t.toLowerCase(); if (kw.some((w) => low.includes(w))) skipIt = true; }
+    });
+    if (!skipIt || Date.now() - lastSkip < 900) return;
+    const btn = (scrollDir < 0 && document.querySelector('[data-e2e="feed-navigation-prev"]:not([disabled])')) ||
+      document.querySelector('[data-e2e="feed-navigation-next"]:not([disabled])');
+    if (!btn) return;
+    lastSkip = Date.now();
+    btn.click();
+    post({ t: 'hidden', n: 1 });
+  }
+
+  // ---- Downloads ------------------------------------------------------------
+  function ttCurrent() {
+    const fromUrl = location.pathname.match(/^\/@([^/]+)\/(video|photo)\/(\d+)/);
+    const author = fromUrl ? fromUrl[1] :
+      (document.querySelector('[data-e2e="anchoring-description-layer"] a[href^="/@"], [data-e2e="browse-username"], a[data-e2e="video-author-avatar"]')
+        ?.getAttribute('href') || '').replace(/^\/@/, '').split(/[/?]/)[0];
+    const idEl = document.querySelector('[data-e2e="anchoring-player-column"] [id^="xgwrapper-"]') || document.querySelector('[data-more-menu-item-id]');
+    const id = fromUrl ? fromUrl[3] : (idEl && (idEl.getAttribute('data-more-menu-item-id') || idEl.id.split('-').pop()));
+    const photoBox = [...document.querySelectorAll('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]')]
+      .sort((a, b) => box(b).height - box(a).height)[0];
+    return { author, id, photoBox: photoBox && box(photoBox).height > 100 ? photoBox : null };
+  }
+  async function ttDownload() {
+    const { author, id, photoBox } = ttCurrent();
+    if (!id) { post({ t: 'dl', url: '', images: [] }); return; }
+    const name = (author || 'tiktok') + ' - ' + id;
+    if (photoBox) {
+      const slides = [...photoBox.querySelectorAll('.swiper-slide:not(.swiper-slide-duplicate)')]
+        .sort((a, b) => (+a.dataset.swiperSlideIndex || 0) - (+b.dataset.swiperSlideIndex || 0));
+      const images = new Map();
+      for (const s of slides.length ? slides : [photoBox]) {
+        for (const img of s.querySelectorAll('img')) { const u = largest(img); if (u.startsWith('https://')) images.set(pathKey(u), u); }
+      }
+      post({ t: 'dl', url: `https://www.tiktok.com/@${author}/photo/${id}`, images: [...images.values()], name });
+    } else {
+      post({ t: 'dl', url: `https://www.tiktok.com/@${author || 'tiktok'}/video/${id}`, video: true, images: [], name });
+    }
+  }
+  function ttScan() {
+    for (const like of document.querySelectorAll('[data-e2e="browse-like-icon"]')) {
+      const slot = like.closest('button') || like.parentElement;
+      const row = slot && slot.parentElement;
+      if (!row || !box(like).width || row.querySelector('.rm-dl')) continue;
+      const last = [...row.children].filter((c) => c.querySelector('[data-e2e^="browse-"]')).pop() || slot;
+      last.after(makeButton('rm-dl-row', ttDownload));
+    }
+    for (const share of document.querySelectorAll('[data-e2e="share-icon"]')) {
+      if (!box(share).width) continue;
+      let slot = share;
+      while (slot.parentElement && !slot.parentElement.querySelector('[data-e2e="like-icon"], [data-e2e="comment-icon"]')) slot = slot.parentElement;
+      const column = slot.parentElement;
+      if (!column || column.querySelector(':scope > .rm-dl')) continue;
+      slot.after(makeButton('rm-dl-tt', ttDownload));
+    }
+  }
+
+  // ---- Like / Save ----------------------------------------------------------
+  function ttAction(kind) {
+    const sel = kind === 'like'
+      ? '[data-e2e="like-icon"], [data-e2e="browse-like-icon"]'
+      : '[data-e2e="favorite-icon"], [data-e2e="browse-collect-icon"], [data-e2e="collect-icon"], [data-e2e="undefined-icon"]';
+    const icon = closestVisible(document.querySelectorAll(sel), innerHeight / 2);
+    if (!icon) return null;
+    const btn = icon.closest('button, [role="button"]') || icon;
+    const aria = btn.getAttribute('aria-label') || '';
+    const pressed = btn.getAttribute('aria-pressed') === 'true';
+    const svg = icon.querySelector('svg') || btn.querySelector('svg');
+    const target = (svg && svg.querySelector('path, polygon')) || svg || icon;
+    const rgb = parseRgb(getComputedStyle(target).fill) || parseRgb(getComputedStyle(target).color);
+    const active = kind === 'like'
+      ? pressed || /unlike|remove like/i.test(aria) || !!(rgb && rgb[0] > 200 && rgb[1] < 100 && rgb[2] < 120)
+      : pressed || /remove from fav|unsave/i.test(aria) || !!(rgb && rgb[0] > 210 && rgb[1] > 150 && rgb[2] < 90);
+    return { btn, active };
+  }
+
+  // ---- 60 fps animated canvas PiP mirror ------------------------------------
+  function currentMedia(skipEl) {
+    const photos = [...document.querySelectorAll('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]')];
+    const videos = [...document.querySelectorAll('video')].filter((v) => v.readyState > 0 && v !== skipEl);
+    const shown = (el) => !el.checkVisibility || el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const best = [...photos, ...videos].filter(shown).map((el) => [el, onScreen(el)]).filter(([, a]) => a > 20000).sort((a, b) => b[1] - a[1])[0];
+    if (!best) return null;
+    const el = best[0];
+    if (el.tagName === 'VIDEO') return { video: el };
+    const img = el.querySelector('.swiper-slide-active img') ||
+      [...el.querySelectorAll('img')].sort((a, b) => onScreen(b) - onScreen(a))[0];
+    return img ? { photo: img } : null;
+  }
+  window.__rdPhotoPipMirror = null;
+  window.__rdMirrorVideo = null;
+  window.__rdPhotoPip = async (from) => {
+    const first = currentMedia();
+    if (!first) return 'none';
+    const MAX = 960;
+    const SPRING = 2 * Math.PI / 0.42, SETTLE = 560;
+    const spring = (ms) => { if (ms >= SETTLE) return 1; const t = ms / 1000; return 1 - (1 + SPRING * t) * Math.exp(-SPRING * t); };
+    const sizeFor = (w, h) => { const k = MAX / Math.max(w, h); return [Math.round(w * k / 2) * 2, Math.round(h * k / 2) * 2]; };
+    const images = new Map();
+    const loadImage = (src) => {
+      let im = images.get(src);
+      if (!im) {
+        im = new Image(); im.crossOrigin = 'anonymous'; im.src = src;
+        images.set(src, im);
+        if (images.size > 8) images.delete(images.keys().next().value);
+      }
+      return im;
+    };
+    const photoOf = (m) => loadImage(largest(m.photo) || m.photo.currentSrc || m.photo.src);
+    const dims = (el) => (el.tagName === 'VIDEO' ? [el.videoWidth, el.videoHeight] : el.tagName === 'CANVAS' ? [el.width, el.height] : [el.naturalWidth, el.naturalHeight]);
+    const ready = (el) => el && (el.tagName === 'VIDEO' ? el.videoWidth > 0 && el.readyState >= 2 : el.complete && el.naturalWidth > 0);
+
+    let [W, H] = from && from.videoWidth ? sizeFor(from.videoWidth, from.videoHeight) : [720, 1280];
+    if (!from) {
+      const el = first.video || photoOf(first);
+      if (ready(el)) [W, H] = sizeFor(...dims(el));
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    const prev = document.createElement('canvas');
+    let hasPrev = false;
+    if (from && from.videoWidth) { prev.width = W; prev.height = H; prev.getContext('2d').drawImage(from, 0, 0, W, H); hasPrev = true; }
+    const snapshot = () => { prev.width = W; prev.height = H; prev.getContext('2d').drawImage(canvas, 0, 0); hasPrev = true; };
+
+    let target = [W, H], morph = null, src = null, fadeFrom = hasPrev ? performance.now() : -1e9, settled = false;
+    let raf = 0, timer = 0, stopped = false;
+    const cover = (w, h) => { const k = Math.max(W / w, H / h); return [(W - w * k) / 2, (H - h * k) / 2, w * k, h * k]; };
+
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.__rdMirror = true; v.dataset.rdMirror = '';
+    v.style.cssText = 'position:fixed;left:-10px;top:-10px;width:2px;height:2px;opacity:0;pointer-events:none';
+    document.documentElement.appendChild(v);
+    window.__rdMirrorVideo = v;
+
+    const frame = () => {
+      if (stopped) return;
+      v.__rdLastFrame = performance.now();
+      try { drawFrame(); } catch (e) { if (morph) { morph = null; post({ t: 'pipsettled' }); } schedule(100); }
+    };
+    const drawFrame = () => {
+      const now = performance.now();
+      const m = currentMedia(v);
+      let el = null;
+      if (m && m.video) { window.__rdPhotoPipMirror = m.video; if (ready(m.video)) el = m.video; }
+      else if (m && m.photo) { window.__rdPhotoPipMirror = null; const im = photoOf(m); if (ready(im)) el = im; }
+      if (el && el !== src) { if (src) { snapshot(); fadeFrom = now; } src = el; settled = false; }
+      if (src) {
+        const [tw, th] = sizeFor(...dims(src));
+        if (tw !== target[0] || th !== target[1]) {
+          if (!morph && performance.now() - fadeFrom > 50) { snapshot(); fadeFrom = now; }
+          target = [tw, th]; morph = { w: W, h: H, t: now }; settled = false;
+          post({ t: 'pipbusy' });
+        }
+      }
+      if (morph) {
+        const e = spring(now - morph.t);
+        const nw = Math.round((morph.w + (target[0] - morph.w) * e) / 2) * 2;
+        const nh = Math.round((morph.h + (target[1] - morph.h) * e) / 2) * 2;
+        if (nw !== W || nh !== H) { W = canvas.width = nw; H = canvas.height = nh; ctx.imageSmoothingQuality = 'high'; }
+        if (e >= 1) { morph = null; post({ t: 'pipsettled' }); }
+      }
+      const fade = spring(now - fadeFrom);
+      const moving = !!morph || fade < 1;
+      const live = src && src.tagName === 'VIDEO' && !src.paused;
+      if (moving || live || !settled) {
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+        if (hasPrev && fade < 1) ctx.drawImage(prev, ...cover(prev.width, prev.height));
+        if (src) {
+          ctx.globalAlpha = hasPrev && fade < 1 ? fade : 1;
+          ctx.drawImage(src, ...cover(...dims(src)));
+          ctx.globalAlpha = 1;
+        }
+        settled = !moving && !!src;
+      }
+      schedule(moving || live ? 0 : 250);
+    };
+    const schedule = (wait) => {
+      if (!wait && !document.hidden) raf = requestAnimationFrame(frame);
+      else timer = setTimeout(frame, wait || 16);
+    };
+    v.__rdKick = () => { settled = false; cancelAnimationFrame(raf); clearTimeout(timer); frame(); };
+    frame();
+    v.srcObject = canvas.captureStream(60);
+
+    let sound = null;
+    const postSound = () => [...document.querySelectorAll('audio, video')].filter((m) => m !== v && !m.paused)[0] || null;
+    v.addEventListener('pause', () => { if (!document.pictureInPictureElement) return; sound = postSound(); if (sound) sound.pause(); });
+    v.addEventListener('play', () => { if (sound) sound.play().catch(() => {}); sound = null; });
+    v.addEventListener('volumechange', () => {
+      if (v.__rdSyncing) { v.__rdSyncing = false; return; }
+      if (!document.pictureInPictureElement) return;
+      if (window.__rdSetPipMuted) window.__rdSetPipMuted(v.muted);
+      const m = window.__rdPipMedia && window.__rdPipMedia();
+      if (m) m.muted = v.muted;
+    });
+    const cleanup = () => {
+      stopped = true;
+      cancelAnimationFrame(raf); clearTimeout(timer);
+      if (v.srcObject) v.srcObject.getTracks().forEach((t) => t.stop());
+      v.srcObject = null;
+      v.remove();
+      images.clear();
+      canvas.width = canvas.height = prev.width = prev.height = 0;
+      if (window.__rdMirrorVideo === v) { window.__rdMirrorVideo = null; window.__rdPhotoPipMirror = null; window.__rdPipWindow = null; }
+    };
+    v.addEventListener('leavepictureinpicture', cleanup, { once: true });
+    try {
+      await v.play();
+      window.__rdPipWindow = await v.requestPictureInPicture();
+    } catch (e) { cleanup(); throw e; }
+    if (window.__rdBindPipButtons) window.__rdBindPipButtons();
+    return 'ok';
+  };
+
+  // Keep TikTok's own player from stealing the PiP window away from our mirror.
+  const nativePip = HTMLVideoElement.prototype.requestPictureInPicture;
+  HTMLVideoElement.prototype.requestPictureInPicture = function () {
+    const p = document.pictureInPictureElement;
+    if (p && p.__rdMirror && this !== p && window.__rdPipWindow) return Promise.resolve(window.__rdPipWindow);
+    return nativePip.call(this);
+  };
+  let switching = false, failures = 0;
+  setInterval(() => {
+    const p = document.pictureInPictureElement;
+    if (!p || switching) return;
+    if (p.__rdMirror) {
+      if (!document.hidden && performance.now() - (p.__rdLastFrame || 0) > 1500 && p.__rdKick) p.__rdKick();
+      return;
+    }
+    const m = currentMedia();
+    if (!m) return;
+    if (failures >= 3) { if (m.video && m.video !== p) nativePip.call(m.video).catch(() => {}); return; }
+    switching = true;
+    window.__rdPhotoPip(p).then(() => { failures = 0; }).catch(() => { failures++; }).finally(() => { switching = false; });
+  }, 250);
+  document.addEventListener('enterpictureinpicture', (e) => { if (e.target.__rdMirror) failures = 0; }, true);
+
+  RD.register({
+    id: 'tiktok',
+    cssRules(f, hide) {
+      if (f.hideLive) hide('a[href^="/live"], [data-e2e="nav-live"], [data-e2e="live-side-nav-item"]');
+      if (f.hideShop) hide('a[href*="/shop"], [data-e2e="nav-shop"]');
+      if (f.hideCounts) {
+        hide('[data-e2e="like-count"], [data-e2e="comment-count"], [data-e2e="share-count"], ' +
+          '[data-e2e="undefined-count"], [data-e2e="video-views"], [data-e2e="browse-like-count"], ' +
+          '[data-e2e="browse-comment-count"], [data-e2e="followers-count"]');
+      }
+    },
+    feedItem: (el) => el && el.closest('[data-e2e="recommend-list-item-container"], article, [class*="DivItemContainer"]'),
+    scanDownloads: ttScan,
+    downloadCurrent: ttDownload,
+    action: ttAction,
+    skip(dir) {
+      const btn = document.querySelector(`[data-e2e="feed-navigation-${dir < 0 ? 'prev' : 'next'}"]:not([disabled])`);
+      if (btn) btn.click();
+      else {
+        const key = dir < 0 ? 'ArrowUp' : 'ArrowDown';
+        for (const type of ['keydown', 'keyup']) {
+          document.body.dispatchEvent(new KeyboardEvent(type, { key, code: key, keyCode: dir < 0 ? 38 : 40, bubbles: true }));
+        }
+      }
+    },
+    onStart() {
+      trackDirection();
+      setInterval(skipTikTokAd, 400);
+    },
+  });
+})();

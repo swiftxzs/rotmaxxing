@@ -1,0 +1,174 @@
+// Instagram website adapter: download buttons (posts & carousels), Like/Save
+// detection, reel/post skipping, and auto-unmute.
+(() => {
+  const RD = window.__RD;
+  if (!RD || !/(^|\.)instagram\.com$/.test(location.hostname)) return;
+  const { post, sleep, box, onScreen, largest, pathKey, parseRgb, closestVisible, makeButton } = RD;
+
+  function frameOf(media) {
+    const r0 = box(media);
+    let f = media;
+    for (let e = media.parentElement; e && e !== document.body; e = e.parentElement) {
+      const r = box(e);
+      if (Math.abs(r.height - r0.height) > 3 || r.width > r0.width + 3) break;
+      if (Math.abs(r.width - r0.width) <= 3) f = e;
+    }
+    return f;
+  }
+
+  const IG_POST = /\/(p|reel|reels|tv)\/[\w-]+/;
+  function igPostUrl(frame) {
+    const art = frame.closest('article');
+    if (art) {
+      const a = art.querySelector('a[href*="/p/"] time, a[href*="/reel/"] time');
+      const link = (a && a.closest('a')) || art.querySelector('a[href*="/p/"], a[href*="/reel/"]');
+      if (link) return new URL(link.getAttribute('href'), location.href).href.split('?')[0];
+    }
+    return IG_POST.test(location.pathname) ? location.href.split('?')[0] : '';
+  }
+  function igName(url, frame) {
+    const m = url.match(/instagram\.com\/(?:([\w.]+)\/)?(?:p|reel|reels|tv)\/([\w-]+)/);
+    let author = m && m[1];
+    if (!author) {
+      const scope = frame.closest('article') || frame.closest('[role="dialog"]') || document;
+      const a = [...scope.querySelectorAll('a[href]')].find((x) => /^\/[\w.]+\/$/.test(x.getAttribute('href')));
+      author = a && a.getAttribute('href').replace(/\//g, '');
+    }
+    return (author ? author + ' - ' : 'instagram - ') + (m ? m[2] : Date.now());
+  }
+  function carouselArrow(frame, side) {
+    const f = box(frame);
+    const scope = frame.parentElement || frame;
+    return [...scope.querySelectorAll('button')].find((b) => {
+      if (b.classList.contains('rm-dl')) return false;
+      const r = box(b);
+      if (!r.width || r.width > 64 || r.height > 64) return false;
+      const cy = r.top + r.height / 2;
+      if (cy < f.top + f.height * 0.3 || cy > f.top + f.height * 0.7) return false;
+      return side === 'next' ? r.right > f.right - 80 && r.right <= f.right + 4 : r.left < f.left + 80 && r.left >= f.left - 4;
+    });
+  }
+  async function igDownload(frame) {
+    const url = igPostUrl(frame);
+    const images = new Map();
+    let video = false;
+    const collect = () => {
+      const slides = frame.querySelectorAll('li');
+      for (const slide of slides.length ? slides : [frame]) {
+        const v = slide.querySelector('video');
+        if (v && box(v).width > 150) { video = true; continue; }
+        for (const img of slide.querySelectorAll('img')) {
+          if (box(img).width < 150 || img.closest('a[href*="/p/"], a[href*="/reel/"]')) continue;
+          const u = largest(img);
+          if (u.startsWith('https://')) images.set(pathKey(u), u);
+        }
+      }
+    };
+    collect();
+    let steps = 0;
+    for (let next; steps < 20 && (next = carouselArrow(frame, 'next')); steps++) { next.click(); await sleep(450); collect(); }
+    for (let i = 0, prev; i < steps && (prev = carouselArrow(frame, 'prev')); i++) { prev.click(); await sleep(150); }
+    post({ t: 'dl', url, video: video && !!url, images: [...images.values()], name: igName(url, frame) });
+  }
+  function igScan() {
+    for (const m of document.querySelectorAll('img, video')) {
+      const r = box(m);
+      if (r.width < 280 || r.height < 200 || m.closest('a[href*="/p/"], a[href*="/reel/"], header, nav')) continue;
+      if (!m.closest('article, [role="dialog"], main')) continue;
+      if (m.closest('main') && !m.closest('article, [role="dialog"]') && !IG_POST.test(location.pathname)) continue;
+      const frame = frameOf(m);
+      if (frame.querySelector(':scope > .rm-dl') || frame.closest('.rm-dl-frame')?.querySelector('.rm-dl')) continue;
+      if (getComputedStyle(frame).position === 'static') frame.style.position = 'relative';
+      frame.classList.add('rm-dl-frame');
+      frame.appendChild(makeButton('rm-dl-ig', () => igDownload(frame)));
+    }
+  }
+
+  function igScope() {
+    const p = document.pictureInPictureElement;
+    const v = (p && !p.__rdMirror && p.isConnected ? p : null)
+      || [...document.querySelectorAll('video')].filter((x) => x.readyState > 0).sort((a, b) => onScreen(b) - onScreen(a))[0];
+    if (v) {
+      const art = v.closest('article, [role="dialog"]');
+      if (art) return { scope: art, refY: (box(v).top + box(v).bottom) / 2 };
+      for (let e = v.parentElement; e && e !== document.body && e.tagName !== 'MAIN'; e = e.parentElement) {
+        if (e.querySelector('svg[aria-label="Like"], svg[aria-label="Unlike"]')) {
+          return { scope: e, refY: (box(v).top + box(v).bottom) / 2 };
+        }
+      }
+    }
+    return { scope: document, refY: innerHeight / 2 };
+  }
+  function igAction(kind) {
+    const { scope, refY } = igScope();
+    const sel = kind === 'like'
+      ? 'svg[aria-label="Like"], svg[aria-label="Unlike"]'
+      : 'svg[aria-label="Save"], svg[aria-label="Remove"]';
+    let svgs = [...scope.querySelectorAll(sel)];
+    if (kind === 'save') svgs = svgs.filter((s) => s.closest('button, [role="button"]') && s.querySelector('polygon, path'));
+    const svg = closestVisible(svgs, refY);
+    if (!svg) return null;
+    const btn = svg.closest('button, [role="button"]') || svg.parentElement;
+    const aria = svg.getAttribute('aria-label') || '';
+    const rgb = parseRgb(getComputedStyle(svg).fill) || parseRgb(getComputedStyle(svg).color);
+    const active = kind === 'like'
+      ? /^unlike$/i.test(aria) || !!(rgb && rgb[0] > 200 && rgb[1] < 90 && rgb[2] < 100)
+      : /^remove$/i.test(aria);
+    return { btn, active };
+  }
+
+  // ---- Auto-unmute Instagram reels/videos -----------------------------------
+  const MUTE_KEY = 'rotmaxxing.igMuted';
+  const SOUND = 'svg[aria-label="Audio is muted"], svg[aria-label="Audio is playing"]';
+  const switchOf = (v) => {
+    for (let a = v.parentElement, i = 0; a && i < 14; a = a.parentElement, i++) {
+      const svg = a.querySelector(SOUND);
+      if (svg) return a.querySelectorAll('video').length === 1 ? svg.closest('[role="button"], button') : null;
+    }
+    return null;
+  };
+  document.addEventListener('click', (e) => {
+    if (!e.isTrusted) return;
+    const sw = e.target.closest?.('[role="button"], button');
+    if (!sw || !sw.querySelector(SOUND)) return;
+    setTimeout(() => {
+      const muted = !!sw.querySelector('svg[aria-label="Audio is muted"]');
+      try { if (muted) sessionStorage.setItem(MUTE_KEY, '1'); else sessionStorage.removeItem(MUTE_KEY); } catch (err) {}
+    }, 0);
+  }, true);
+  const unmute = (v) => {
+    if (!(v instanceof HTMLVideoElement) || v.__rdMirror || !v.muted) return;
+    try { if (sessionStorage.getItem(MUTE_KEY)) return; } catch (err) {}
+    const sw = switchOf(v);
+    if (!sw || !sw.querySelector('svg[aria-label="Audio is muted"]')) return;
+    sw.click();
+    for (const wait of [150, 500, 1000, 1600]) setTimeout(() => { if (v.paused && v.isConnected && !v.ended) v.play().catch(() => {}); }, wait);
+  };
+  document.addEventListener('playing', (e) => setTimeout(() => unmute(e.target), 120), true);
+
+  RD.register({
+    id: 'instagram',
+    cssRules(f, hide) {
+      if (f.hideReelsTab) hide('a[href="/reels/"]');
+      if (f.hideExplore) hide('a[href="/explore/"]');
+      if (f.hideCounts) hide('a[href$="/liked_by/"], section a[href*="/liked_by"]');
+    },
+    feedItem: (el) => el && el.closest('article'),
+    scanDownloads: igScan,
+    downloadCurrent() {
+      const { scope } = igScope();
+      const v = scope.querySelector('video') || document.querySelector('video');
+      if (v) igDownload(frameOf(v));
+      else post({ t: 'key', k: 'download' });
+    },
+    action: igAction,
+    skip(dir) {
+      let items = [...document.querySelectorAll('article')].filter((a) => box(a).height > 200);
+      const reels = !items.length;
+      if (reels) items = [...document.querySelectorAll('video')].filter((v) => box(v).height > 300).map(frameOf);
+      items.sort((a, b) => box(a).top - box(b).top);
+      const pick = dir > 0 ? items.find((el) => box(el).top > 60) : items.filter((el) => box(el).top < -60).pop();
+      if (pick) pick.scrollIntoView({ block: reels ? 'center' : 'start', behavior: 'smooth' });
+    },
+  });
+})();

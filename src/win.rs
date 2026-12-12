@@ -568,10 +568,11 @@ pub fn pip_settled() {
             let e = if t >= 0.4 { 1.0 } else { 1.0 - (1.0 + omega * t) * (-omega * t).exp() };
             let lerp = |a: f64, b: f64| a + (b - a) * e;
             let (x, y, cw, ch) = (lerp(from.0, to.0), lerp(from.1, to.1), lerp(from.2, to.2), lerp(from.3, to.3));
+            let (xi, yi, wi, hi) = (x.round() as i32, y.round() as i32, cw.round() as i32, ch.round() as i32);
             let _ = unsafe {
-                SetWindowPos(hwnd, None, x.round() as i32, y.round() as i32, cw.round() as i32, ch.round() as i32,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+                SetWindowPos(hwnd, None, xi, yi, wi, hi, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
             };
+            crate::pip_overlay::sync_pos_now(RECT { left: xi, top: yi, right: xi + wi, bottom: yi + hi }, dpi as u32);
             if e >= 1.0 {
                 return;
             }
@@ -615,6 +616,8 @@ unsafe extern "system" fn on_pip_moved(
         if w < 100 || h < 100 {
             return;
         }
+        let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
+        crate::pip_overlay::sync_pos_now(r, dpi);
         // Pin to the corner of the screen the window is nearest.
         let pin = |p: &mut PipSize| {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };

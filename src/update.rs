@@ -64,6 +64,29 @@ pub fn maybe_run_finish_update() -> bool {
     true
 }
 
+fn is_safe_version(version: &str) -> bool {
+    !version.is_empty()
+        && !version.contains("..")
+        && version.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+fn verify_msi_bytes(bytes: &[u8], expected_size: u64, expected_sha256: Option<&str>) -> Result<(), &'static str> {
+    if expected_size != 0 && bytes.len() as u64 != expected_size {
+        return Err("The download was incomplete");
+    }
+    if bytes.get(..8) != Some(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        return Err("The download isn't an installer");
+    }
+    let Some(expected) = expected_sha256 else {
+        return Err("GitHub did not provide a checksum for this installer");
+    };
+    let actual: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if actual != expected {
+        return Err("The installer's checksum didn't match, so it was discarded");
+    }
+    Ok(())
+}
+
 /// "0.1.14" -> [0, 1, 14]
 fn parse(v: &str) -> Vec<u64> {
     v.trim().trim_start_matches(['v', 'V']).split(['.', '-', '+']).map_while(|p| p.parse().ok()).collect()
@@ -95,7 +118,7 @@ fn check_against(current: &str) -> Result<Option<Release>, String> {
         return Err("The installer link isn't on GitHub".into());
     }
     let version = tag.trim_start_matches(['v', 'V']);
-    if version.is_empty() || !version.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+    if !is_safe_version(version) {
         return Err("Release version contains unexpected characters".into());
     }
     let page = v["html_url"]
@@ -137,18 +160,8 @@ pub fn download(rel: &Release) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&part);
         Err(msg.to_string())
     };
-    if rel.msi_size != 0 && bytes.len() as u64 != rel.msi_size {
-        return bad("The download was incomplete");
-    }
-    if bytes.get(..8) != Some(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-        return bad("The download isn't an installer");
-    }
-    let Some(expected) = &rel.msi_sha256 else {
-        return bad("GitHub did not provide a checksum for this installer");
-    };
-    let actual: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-    if &actual != expected {
-        return bad("The installer's checksum didn't match, so it was discarded");
+    if let Err(msg) = verify_msi_bytes(&bytes, rel.msi_size, rel.msi_sha256.as_deref()) {
+        return bad(msg);
     }
     let _ = std::fs::remove_file(&dest);
     std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
@@ -206,5 +219,32 @@ mod tests {
         assert!(!is_newer("v0.1.14", "0.1.14"));
         assert!(!is_newer("v0.1.13", "0.1.14"));
         assert!(!is_newer("garbage", "0.1.14"));
+    }
+
+    #[test]
+    fn rejects_unsafe_versions() {
+        assert!(is_safe_version("0.4.1"));
+        assert!(is_safe_version("0.4.1-beta1"));
+        assert!(!is_safe_version(""));
+        assert!(!is_safe_version("../0.4.1"));
+        assert!(!is_safe_version("0.4..1"));
+        assert!(!is_safe_version("0.4.1\\evil"));
+        assert!(!is_safe_version("0.4.1;calc"));
+    }
+
+    #[test]
+    fn verify_msi_fails_closed_on_missing_or_bad_checksum() {
+        let mut valid_ole = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 1, 2, 3, 4];
+        let digest: String = Sha256::digest(&valid_ole).iter().map(|b| format!("{b:02x}")).collect();
+        assert!(verify_msi_bytes(&valid_ole, valid_ole.len() as u64, Some(&digest)).is_ok());
+        // Missing checksum must fail closed
+        assert!(verify_msi_bytes(&valid_ole, valid_ole.len() as u64, None).is_err());
+        // Mismatched checksum must fail
+        assert!(verify_msi_bytes(&valid_ole, valid_ole.len() as u64, Some(&"00".repeat(32))).is_err());
+        // Size mismatch must fail
+        assert!(verify_msi_bytes(&valid_ole, 999, Some(&digest)).is_err());
+        // Invalid magic header must fail
+        valid_ole[0] = 0x00;
+        assert!(verify_msi_bytes(&valid_ole, 0, Some(&digest)).is_err());
     }
 }

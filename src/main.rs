@@ -8,6 +8,7 @@ mod discord;
 mod downloads;
 mod egui_gdi;
 mod http;
+mod ipc;
 mod pip_overlay;
 mod platforms;
 mod store;
@@ -21,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ipc::SiteMsg;
 use platforms::Platform;
 use serde_json::{json, Value};
 use store::JsonFile;
@@ -36,7 +38,8 @@ use wry::{
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
-const SITE_JS: &str = include_str!("../ui/site.js");
+const TIKTOK_JS: &str = concat!(include_str!("../ui/common.js"), "\n", include_str!("../ui/tiktok.js"));
+const INSTAGRAM_JS: &str = concat!(include_str!("../ui/common.js"), "\n", include_str!("../ui/instagram.js"));
 
 const PAUSE_JS: &str = r#"document.querySelectorAll("video,audio").forEach(m=>{try{m.pause()}catch(e){}})"#;
 const MUTE_JS: &str = r#"document.querySelectorAll("video,audio").forEach(m=>{try{if(!m.muted){m.__rdBlurMuted=true;m.muted=true}}catch(e){}})"#;
@@ -282,7 +285,8 @@ impl App {
         } else {
             format!("window.__RD_CUSTOM_CSS = {};\n", json!(custom_css))
         };
-        let init = format!("window.__RD_DEFAULT_FILTERS = {defaults};\n{custom_js}{SITE_JS}");
+        let site_js = if id == "tiktok" { TIKTOK_JS } else { INSTAGRAM_JS };
+        let init = format!("window.__RD_DEFAULT_FILTERS = {defaults};\n{custom_js}{site_js}");
         let dl_dir = self.dl_dir.clone();
 
         let (p1, p2, p3, p4, p5) = (px.clone(), px.clone(), px.clone(), px.clone(), px.clone());
@@ -919,78 +923,50 @@ impl App {
     fn handle(&mut self, ev: Ev) {
         match ev {
             Ev::SiteIpc(id, body) => {
-                let Ok(msg) = serde_json::from_str::<Value>(&body) else { return };
-                match msg["t"].as_str() {
-                    Some("theme") => {
-                        let c = msg["bg"].as_str().unwrap_or_default();
-                        let ok = c.len() < 40 && c.starts_with("rgb") && c.chars().all(|ch| ch.is_ascii_digit() || " ,.()/rgba".contains(ch));
-                        if ok {
-                            self.info.entry(id).or_default().bar = c.to_string();
-                            self.gui.dirty = true;
-                        }
+                let Some(msg) = ipc::parse_site_ipc(&body) else { return };
+                match msg {
+                    SiteMsg::Theme(c) => {
+                        self.info.entry(id).or_default().bar = c;
+                        self.gui.dirty = true;
                     }
-                    Some("toast") => {
-                        if let Some(m) = msg["msg"].as_str() {
-                            self.toast(m);
-                        }
-                    }
-                    Some("frame") => {
-                        if let Some(b64) = msg["data"].as_str() {
-                            let bytes = decode_base64(b64);
-                            if bytes.len() > 32 {
-                                let dir = self.download_dir();
-                                let _ = std::fs::create_dir_all(&dir);
-                                let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                                let path = dir.join(format!("frame-{id}-{ts}.png"));
-                                match std::fs::write(&path, bytes) {
-                                    Ok(()) => self.toast(&format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy())),
-                                    Err(e) => self.toast(&format!("Frame save failed: {e}")),
-                                }
+                    SiteMsg::Toast(m) => self.toast(&m),
+                    SiteMsg::Frame(b64) => {
+                        let bytes = decode_base64(&b64);
+                        if bytes.len() > 32 {
+                            let dir = self.download_dir();
+                            let _ = std::fs::create_dir_all(&dir);
+                            let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                            let path = dir.join(format!("frame-{id}-{ts}.png"));
+                            match std::fs::write(&path, bytes) {
+                                Ok(()) => self.toast(&format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy())),
+                                Err(e) => self.toast(&format!("Frame save failed: {e}")),
                             }
                         }
                     }
-                    Some("pipbusy") => win::pip_busy(),
-                    Some("pipsettled") => win::pip_settled(),
-                    Some("pipstate") => {
-                        let open = msg["open"].as_bool().unwrap_or(false);
+                    SiteMsg::PipBusy => win::pip_busy(),
+                    SiteMsg::PipSettled => win::pip_settled(),
+                    SiteMsg::PipState { open, liked, saved, can_like, can_save } => {
                         if open {
                             self.pip_tab = Some(id);
-                            pip_overlay::set_state(
-                                true,
-                                msg["liked"].as_bool().unwrap_or(false),
-                                msg["saved"].as_bool().unwrap_or(false),
-                                msg["canLike"].as_bool().unwrap_or(false),
-                                msg["canSave"].as_bool().unwrap_or(false),
-                            );
+                            pip_overlay::set_state(true, liked, saved, can_like, can_save);
                         } else if self.pip_tab == Some(id) || self.pip_tab.is_none() {
                             self.pip_tab = None;
                             pip_overlay::set_state(false, false, false, false, false);
                         }
                     }
-                    Some("hidden") => {
-                        self.blocked.fetch_add(msg["n"].as_u64().unwrap_or(0).min(100), Ordering::Relaxed);
+                    SiteMsg::Hidden(n) => {
+                        self.blocked.fetch_add(n, Ordering::Relaxed);
                         self.gui.dirty = true;
                     }
-                    Some("url") => {
-                        if let Some(u) = msg["u"].as_str() {
-                            if platforms::is_web(u) {
-                                self.info.entry(id).or_default().url = u.to_string();
-                                self.record_history(id, u);
-                                self.gui.dirty = true;
-                            }
-                        }
+                    SiteMsg::Url(u) => {
+                        self.info.entry(id).or_default().url = u.clone();
+                        self.record_history(id, &u);
+                        self.gui.dirty = true;
                     }
-                    Some("dl") => {
-                        let url = msg["url"].as_str().unwrap_or("").to_string();
-                        let pictures: Vec<String> = msg["images"]
-                            .as_array()
-                            .map(|a| a.iter().filter_map(|v| v.as_str()).filter(|u| platforms::is_media_url(u)).take(60).map(String::from).collect())
-                            .unwrap_or_default();
-                        let video = msg["video"].as_bool().unwrap_or(false) && platforms::is_post_url(&url);
-                        if !pictures.is_empty() {
-                            let name = msg["name"].as_str().unwrap_or("").to_string();
-                            let n = pictures.len();
-                            self.dl.add_pictures(url.clone(), Some(id.into()), name, pictures, self.download_dir(), self.settings.str("ytdlpPath"));
+                    SiteMsg::Download { url, video, images, name, had_images_field } => {
+                        if !images.is_empty() {
+                            let n = images.len();
+                            self.dl.add_pictures(url.clone(), Some(id.into()), name, images, self.download_dir(), self.settings.str("ytdlpPath"));
                             if !video {
                                 self.toast(&format!("Downloading {n} picture{}", if n == 1 { "" } else { "s" }));
                             }
@@ -998,15 +974,14 @@ impl App {
                         if video {
                             self.add_download(url, Some(id), false);
                             self.toast("Downloading video");
-                        } else if msg["images"].as_array().is_none_or(|a| a.is_empty()) {
+                        } else if !had_images_field {
                             self.toast("Couldn't find anything to download in this post");
                         }
                     }
-                    Some("key") if self.page == id || self.split_view => {
-                        let k = msg["k"].as_str().unwrap_or("").to_string();
+                    SiteMsg::Key(k) if self.page == id || self.split_view => {
                         self.key(&k);
                     }
-                    _ => {}
+                    SiteMsg::Key(_) => {}
                 }
             }
             Ev::Title(id, t) => {
@@ -1393,6 +1368,7 @@ impl App {
             win::set_tray_icon(self.hwnd, false);
         }
         win::set_global_hotkeys(false);
+        self.dl.sweep_temp_cookies();
         self.settings.save_if_dirty();
         self.usage.save_if_dirty();
         self.dl_file.data = json!({ "items": self.dl.items() });
@@ -1615,4 +1591,37 @@ fn main() {
         }
         *control_flow = ControlFlow::WaitUntil(wake);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_hours_same_day_and_midnight_wrap() {
+        // Same-day range 09:00 - 17:00
+        assert!(!in_quiet_hours("09:00", "17:00", 8 * 60 + 59));
+        assert!(in_quiet_hours("09:00", "17:00", 9 * 60));
+        assert!(in_quiet_hours("09:00", "17:00", 16 * 60 + 59));
+        assert!(!in_quiet_hours("09:00", "17:00", 17 * 60));
+
+        // Midnight wraparound 23:00 - 07:00
+        assert!(!in_quiet_hours("23:00", "07:00", 22 * 60 + 59));
+        assert!(in_quiet_hours("23:00", "07:00", 23 * 60));
+        assert!(in_quiet_hours("23:00", "07:00", 0));
+        assert!(in_quiet_hours("23:00", "07:00", 6 * 60 + 59));
+        assert!(!in_quiet_hours("23:00", "07:00", 7 * 60));
+
+        // Disabled / invalid inputs
+        assert!(!in_quiet_hours("", "", 12 * 60));
+        assert!(!in_quiet_hours("23:00", "23:00", 23 * 60));
+        assert!(!in_quiet_hours("25:00", "07:00", 0));
+    }
+
+    #[test]
+    fn base64_decoder_handles_padding_and_payload() {
+        assert_eq!(decode_base64("SGVsbG8="), b"Hello");
+        assert_eq!(decode_base64("Um90TWF4eGluZw=="), b"RotMaxxing");
+        assert_eq!(decode_base64(""), b"");
+    }
 }
