@@ -106,6 +106,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       if (filters.grayscale) r.push('html{filter:grayscale(1)!important}');
       if (adapter.cssRules) adapter.cssRules(filters, hide, r);
       r.push(`[${HIDDEN_ATTR}]{display:none!important}`);
+      r.push('video::-internal-media-controls-overlay-cast-button,video::-webkit-media-controls-overlay-cast-button{display:none!important}');
       r.push(`html[data-rd-clean] [data-e2e="anchoring-description-layer"],
         html[data-rd-clean] [class*="DivActionItemContainer"],
         html[data-rd-clean] [class*="DivVideoInfoContainer"],
@@ -412,6 +413,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     let playSpeed = 1.0, boostActive = false, boostTimer = 0;
     const applyVideoPrefs = (v) => {
       if (!(v instanceof HTMLVideoElement) || v.__rdMirror) return;
+      try { v.disableRemotePlayback = true; } catch (e) {}
       const rate = boostActive ? 2.0 : playSpeed;
       if (Math.abs(v.playbackRate - rate) > 0.01) { try { v.playbackRate = rate; } catch (e) {} }
       const cap = Math.max(0, Math.min(100, Number(filters.volumeCap ?? 100))) / 100;

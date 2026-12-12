@@ -161,7 +161,7 @@ fn logical_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
 
 fn browser_args(low_memory: bool, disable_gpu: bool, proxy: &str) -> String {
     let mut a = String::from(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackForwardCache \
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackForwardCache,MediaRouter,GlobalMediaControlsCastStartStop,CastMediaRouteProvider \
          --autoplay-policy=no-user-gesture-required",
     );
     if low_memory {
