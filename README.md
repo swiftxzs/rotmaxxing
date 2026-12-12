@@ -39,8 +39,8 @@
 
 ### Picture in Picture (PiP)
 - **Full playback controls (`Ctrl+Shift+P`):** Always-on-top PiP on both TikTok and Instagram with play/pause, progress bar, seeking, 10-second forward/back skips, mute sync, and next/previous post navigation.
-- **Zero-lag floating action overlay:** Native layered Win32 **Like**, **Save**, and **Download** buttons attach to the PiP window and track it synchronously on every move (`EVENT_OBJECT_LOCATIONCHANGE`) and resize frame via `SetWindowPos`.
-- **Mouse-wheel volume:** Scroll the mouse wheel over the PiP overlay to adjust video volume smoothly without leaving your other app.
+- **Zero-lag floating action overlay:** Native layered Win32 **Like**, **Save**, **Download**, and **Volume** buttons attach to the PiP window and track it synchronously on every move (`EVENT_OBJECT_LOCATIONCHANGE`) and resize frame via `SetWindowPos`.
+- **Interactive PiP volume slider & scroll wheel:** Click the speaker button to mute/unmute, hover it to reveal a vertical **0–100% volume slider** (click or drag to adjust), or scroll the mouse wheel anywhere over the overlay.
 - **Smooth aspect-ratio morphing & photo PiP (TikTok):** When skipping between videos of different aspect ratios, TikTok PiP morphs smoothly at 60 fps and settles with a DWM-VSync spring resize animation. TikTok photo-post slideshows also work in PiP.
 - **Optional global PiP hotkeys:** Control playback, skip posts, or like from anywhere in Windows (`Ctrl+Alt+←`, `Ctrl+Alt+→`, `Ctrl+Alt+P`, `Ctrl+Alt+L`).
 - **Protected background playback:** An active PiP tab is never paused, suspended, or unloaded when switching tabs or minimizing the main window.

@@ -320,11 +320,24 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
 
     // ---- PiP Like / Save / Download / Volume / PlayPause --------------------
     let lastPipState = '';
+    function activePipMedia() {
+      const p = document.pictureInPictureElement;
+      if (p && !p.__rdMirror) return p;
+      return pipMedia() || [...document.querySelectorAll('video, audio')].find((v) => !v.__rdMirror && v.readyState > 0) || null;
+    }
     function pushPipState(force) {
       const open = !!document.pictureInPictureElement;
       const like = open ? adapter.action('like') : null;
       const save = open ? adapter.action('save') : null;
-      const state = { t: 'pipstate', open, liked: !!(like && like.active), saved: !!(save && save.active), canLike: !!like, canSave: !!save };
+      const m = open ? activePipMedia() : null;
+      const volume = m ? Math.round(Math.max(0, Math.min(1, m.volume)) * 100) : 100;
+      const muted = m ? !!m.muted : false;
+      const state = {
+        t: 'pipstate', open,
+        liked: !!(like && like.active), saved: !!(save && save.active),
+        canLike: !!like, canSave: !!save,
+        volume, muted,
+      };
       const key = JSON.stringify(state);
       if (!force && key === lastPipState) return;
       lastPipState = key;
@@ -332,12 +345,42 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     }
     window.__rdPipAction = (kind) => {
       if (kind === 'download') { adapter.downloadCurrent(); return 'ok'; }
-      if (kind === 'vol_up' || kind === 'vol_down') {
-        const m = pipMedia() || [...document.querySelectorAll('video')].find((v) => !v.__rdMirror && !v.paused);
+      if (kind === 'mute_toggle') {
+        const m = activePipMedia();
         if (!m) return 'none';
+        m.muted = !m.muted;
+        if (window.__rdSetPipMuted) window.__rdSetPipMuted(m.muted);
+        const mv = getMirror();
+        if (mv) { mv.__rdSyncing = true; mv.muted = m.muted; }
+        pushPipState(true);
+        return 'ok';
+      }
+      if (typeof kind === 'string' && kind.startsWith('vol:')) {
+        const pct = Math.max(0, Math.min(100, parseInt(kind.slice(4), 10) || 0));
+        const m = activePipMedia();
+        if (!m) return 'none';
+        const cap = Math.max(0, Math.min(100, Number(filters.volumeCap ?? 100))) / 100;
+        const vol = Math.min(cap, pct / 100);
+        m.muted = pct === 0;
+        m.volume = vol;
+        if (window.__rdSetPipMuted) window.__rdSetPipMuted(m.muted);
+        const mv = getMirror();
+        if (mv) { mv.__rdSyncing = true; mv.muted = m.muted; }
+        try { localStorage.setItem('rotmaxxing.vol', String(vol)); } catch (e) {}
+        pushPipState(true);
+        return 'ok';
+      }
+      if (kind === 'vol_up' || kind === 'vol_down') {
+        const m = activePipMedia();
+        if (!m) return 'none';
+        const cap = Math.max(0, Math.min(100, Number(filters.volumeCap ?? 100))) / 100;
         m.muted = false;
-        m.volume = Math.max(0, Math.min(1, +(m.volume + (kind === 'vol_up' ? 0.1 : -0.1)).toFixed(2)));
+        m.volume = Math.max(0, Math.min(cap, +(m.volume + (kind === 'vol_up' ? 0.05 : -0.05)).toFixed(2)));
+        if (window.__rdSetPipMuted) window.__rdSetPipMuted(false);
+        const mv = getMirror();
+        if (mv) { mv.__rdSyncing = true; mv.muted = false; }
         try { localStorage.setItem('rotmaxxing.vol', String(m.volume)); } catch (e) {}
+        pushPipState(true);
         return 'ok';
       }
       if (kind === 'playpause') {
@@ -448,6 +491,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       const cap = Math.max(0, Math.min(100, Number(filters.volumeCap ?? 100))) / 100;
       if (v.volume > cap) { v.volume = cap; return; }
       try { localStorage.setItem('rotmaxxing.vol', String(v.volume)); } catch (err) {}
+      if (document.pictureInPictureElement) pushPipState(false);
     }, true);
     const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
     addEventListener('keydown', (e) => {

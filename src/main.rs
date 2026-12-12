@@ -99,7 +99,7 @@ enum Ev {
     UpdateCheckDone(Result<Option<update::Release>, String>),
     UpdateInstallDone(Result<(), String>),
     Quit,
-    PipAction(&'static str),
+    PipAction(String),
     Helper(&'static str),
 }
 
@@ -951,13 +951,13 @@ impl App {
                     }
                     SiteMsg::PipBusy => win::pip_busy(),
                     SiteMsg::PipSettled => win::pip_settled(),
-                    SiteMsg::PipState { open, liked, saved, can_like, can_save } => {
+                    SiteMsg::PipState { open, liked, saved, can_like, can_save, volume, muted } => {
                         if open {
                             self.pip_tab = Some(id);
-                            pip_overlay::set_state(true, liked, saved, can_like, can_save);
+                            pip_overlay::set_state(true, liked, saved, can_like, can_save, volume, muted);
                         } else if self.pip_tab == Some(id) || self.pip_tab.is_none() {
                             self.pip_tab = None;
-                            pip_overlay::set_state(false, false, false, false, false);
+                            pip_overlay::set_state(false, false, false, false, false, 100, false);
                         }
                     }
                     SiteMsg::Hidden(n) => {

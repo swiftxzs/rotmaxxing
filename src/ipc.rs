@@ -26,6 +26,8 @@ pub enum SiteMsg {
         saved: bool,
         can_like: bool,
         can_save: bool,
+        volume: u8,
+        muted: bool,
     },
     Hidden(u64),
     Url(String),
@@ -79,6 +81,8 @@ pub fn parse_site_ipc(body: &str) -> Option<SiteMsg> {
             saved: msg["saved"].as_bool().unwrap_or(false),
             can_like: msg["canLike"].as_bool().unwrap_or(false),
             can_save: msg["canSave"].as_bool().unwrap_or(false),
+            volume: msg["volume"].as_u64().unwrap_or(100).min(100) as u8,
+            muted: msg["muted"].as_bool().unwrap_or(false),
         }),
         "hidden" => {
             let n = msg["n"].as_u64().unwrap_or(0).min(100);

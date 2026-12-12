@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicU8, Ordering};
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -16,14 +17,14 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowRect, IsIconic,
     IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetTimer,
     SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG,
     SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR,
+    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const FLAG_OPEN: u8 = 1 << 0;
@@ -31,13 +32,16 @@ const FLAG_LIKED: u8 = 1 << 1;
 const FLAG_SAVED: u8 = 1 << 2;
 const FLAG_CAN_LIKE: u8 = 1 << 3;
 const FLAG_CAN_SAVE: u8 = 1 << 4;
+const FLAG_MUTED: u8 = 1 << 5;
 
 static FLAGS: AtomicU8 = AtomicU8::new(0);
+static VOLUME: AtomicU8 = AtomicU8::new(100);
 static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
+static SLIDER_OPEN: AtomicBool = AtomicBool::new(false);
 static LAST_POS: AtomicU64 = AtomicU64::new(u64::MAX);
 static LAST_SIZE: AtomicU64 = AtomicU64::new(0);
-static ON_ACTION: OnceLock<Box<dyn Fn(&'static str) + Send + Sync>> = OnceLock::new();
+static ON_ACTION: OnceLock<Box<dyn Fn(String) + Send + Sync>> = OnceLock::new();
 
 #[inline]
 fn pack_i32(a: i32, b: i32) -> u64 {
@@ -47,8 +51,9 @@ fn pack_i32(a: i32, b: i32) -> u64 {
 const TIMER_ID: usize = 1;
 const WM_SYNC: u32 = WM_APP + 1;
 
-/// Start the overlay thread once. `on_action` receives `"like"` or `"save"`.
-pub fn init(on_action: impl Fn(&'static str) + Send + Sync + 'static) {
+/// Start the overlay thread once. `on_action` receives `"like"`, `"save"`,
+/// `"download"`, `"mute_toggle"`, `"vol_up"`, `"vol_down"`, or `"vol:<0..=100>"`.
+pub fn init(on_action: impl Fn(String) + Send + Sync + 'static) {
     if ON_ACTION.set(Box::new(on_action)).is_err() {
         return;
     }
@@ -75,7 +80,8 @@ pub fn sync_pos_now(pip_rect: RECT, dpi: u32) {
     if h == 0 || flags & FLAG_OPEN == 0 || !VISIBLE.load(Ordering::Relaxed) {
         return;
     }
-    let Some(layout) = Layout::for_pip(pip_rect, dpi, flags) else { return };
+    let show_slider = SLIDER_OPEN.load(Ordering::Relaxed);
+    let Some(layout) = Layout::for_pip(pip_rect, dpi, flags, show_slider) else { return };
     if LAST_SIZE.load(Ordering::Relaxed) != pack_i32(layout.w, layout.h) {
         wake();
         return;
@@ -97,15 +103,17 @@ pub fn sync_pos_now(pip_rect: RECT, dpi: u32) {
     }
 }
 
-/// Update the active post's PiP Like/Save state (called from IPC on the UI thread).
-pub fn set_state(open: bool, liked: bool, saved: bool, can_like: bool, can_save: bool) {
+/// Update the active post's PiP Like/Save/Volume state (called from IPC on the UI thread).
+pub fn set_state(open: bool, liked: bool, saved: bool, can_like: bool, can_save: bool, volume: u8, muted: bool) {
     let mut f = 0u8;
     if open { f |= FLAG_OPEN; }
     if liked { f |= FLAG_LIKED; }
     if saved { f |= FLAG_SAVED; }
     if can_like { f |= FLAG_CAN_LIKE; }
     if can_save { f |= FLAG_CAN_SAVE; }
+    if muted { f |= FLAG_MUTED; }
     FLAGS.store(f, Ordering::SeqCst);
+    VOLUME.store(volume.min(100), Ordering::SeqCst);
     wake();
 }
 
@@ -120,37 +128,75 @@ struct Layout {
     gap: f32,
     has_like: bool,
     has_save: bool,
+    show_slider: bool,
+    btn_col_x: f32,
+    pill_x: f32,
+    pill_y: f32,
+    pill_w: f32,
+    pill_h: f32,
+    track_top: f32,
+    track_bot: f32,
 }
 
 impl Layout {
-    fn for_pip(pip: RECT, dpi: u32, flags: u8) -> Option<Self> {
+    fn for_pip(pip: RECT, dpi: u32, flags: u8, show_slider: bool) -> Option<Self> {
         let has_like = flags & FLAG_CAN_LIKE != 0;
         let has_save = flags & FLAG_CAN_SAVE != 0;
-        // Always include the quick Download button whenever PiP is open.
-        let count = (has_like as i32) + (has_save as i32) + 1;
+        // Always include Download + Volume buttons whenever PiP is open.
+        let count = (has_like as i32) + (has_save as i32) + 2;
         let scale = (dpi.max(96) as f32) / 96.0;
-        let btn_d = (34.0 * scale).round();
-        let gap = (8.0 * scale).round();
+        let btn_d = (30.0 * scale).round();
+        let gap = (6.0 * scale).round();
         let pad = (4.0 * scale).round();
-        let w = (btn_d + pad * 2.0).round() as i32;
+        let pill_w = (26.0 * scale).round();
+        let pill_gap = (6.0 * scale).round();
+        let btn_col_x = if show_slider { pad + pill_w + pill_gap } else { pad };
+        let w = (btn_col_x + btn_d + pad).round() as i32;
         let h = (btn_d * count as f32 + gap * (count - 1) as f32 + pad * 2.0).round() as i32;
 
+        let pill_h = (96.0 * scale).round().min((h as f32 - pad * 2.0).max(56.0 * scale));
+        let pill_x = pad;
+        let pill_y = (h as f32 - pad - pill_h).max(pad);
+        let track_margin = (12.0 * scale).round();
+        let track_top = pill_y + track_margin;
+        let track_bot = (pill_y + pill_h - track_margin).max(track_top + 1.0);
+
         let margin_r = (10.0 * scale).round() as i32;
-        let top_min = pip.top + (44.0 * scale).round() as i32;
-        let bot_max = pip.bottom - h - (66.0 * scale).round() as i32;
+        let top_min = pip.top + (40.0 * scale).round() as i32;
+        let bot_max = pip.bottom - h - (56.0 * scale).round() as i32;
         let x = pip.right - w - margin_r;
-        let y = (pip.top + (50.0 * scale).round() as i32).min(bot_max).max(top_min);
-        Some(Self { x, y, w, h, scale, btn_d, pad, gap, has_like, has_save })
+        let y = (pip.top + (46.0 * scale).round() as i32).min(bot_max).max(top_min);
+        Some(Self {
+            x, y, w, h, scale, btn_d, pad, gap, has_like, has_save, show_slider,
+            btn_col_x, pill_x, pill_y, pill_w, pill_h, track_top, track_bot,
+        })
     }
 
     fn slot_center(&self, index: usize) -> (f32, f32) {
-        let cx = self.pad + self.btn_d * 0.5;
+        let cx = self.btn_col_x + self.btn_d * 0.5;
         let cy = self.pad + self.btn_d * 0.5 + (index as f32) * (self.btn_d + self.gap);
         (cx, cy)
     }
 
-    /// Returns `Some("like")`, `Some("save")`, or `Some("download")` if `(lx, ly)` hits a button.
+    fn in_slider(&self, lx: f32, ly: f32) -> bool {
+        self.show_slider
+            && lx >= self.pill_x - 2.0
+            && lx <= self.pill_x + self.pill_w + 2.0
+            && ly >= self.pill_y - 2.0
+            && ly <= self.pill_y + self.pill_h + 2.0
+    }
+
+    fn volume_from_y(&self, ly: f32) -> u8 {
+        let t = ((self.track_bot - ly) / (self.track_bot - self.track_top)).clamp(0.0, 1.0);
+        (t * 100.0).round() as u8
+    }
+
+    /// Returns `Some("like")`, `Some("save")`, `Some("download")`, `Some("volume")`,
+    /// or `Some("slider")` if `(lx, ly)` hits a control.
     fn hit_test(&self, lx: f32, ly: f32) -> Option<&'static str> {
+        if self.in_slider(lx, ly) {
+            return Some("slider");
+        }
         let r = self.btn_d * 0.5 + 2.0;
         let mut idx = 0usize;
         if self.has_like {
@@ -171,6 +217,11 @@ impl Layout {
         if (lx - cx).hypot(ly - cy) <= r {
             return Some("download");
         }
+        idx += 1;
+        let (cx, cy) = self.slot_center(idx);
+        if (lx - cx).hypot(ly - cy) <= r {
+            return Some("volume");
+        }
         None
     }
 }
@@ -181,10 +232,13 @@ struct OverlayState {
     alpha: f32,
     leave_ticks: u32,
     peek_ticks: u32,
+    slider_ticks: u32,
+    dragging_vol: bool,
+    last_vol_emit: Option<Instant>,
     prev_flags: u8,
     hover: Option<&'static str>,
     pressed: Option<&'static str>,
-    last_key: (i32, i32, i32, i32, u8, u8, u8, u8),
+    last_key: (i32, i32, i32, i32, u8, u8, u8, u8, u8),
     layout: Option<Layout>,
 }
 
@@ -194,10 +248,13 @@ static STATE: std::sync::Mutex<OverlayState> = std::sync::Mutex::new(OverlayStat
     alpha: 0.0,
     leave_ticks: 0,
     peek_ticks: 0,
+    slider_ticks: 0,
+    dragging_vol: false,
+    last_vol_emit: None,
     prev_flags: 0,
     hover: None,
     pressed: None,
-    last_key: (0, 0, 0, 0, 0, 0, 0, 0),
+    last_key: (0, 0, 0, 0, 0, 0, 0, 0, 0),
     layout: None,
 });
 
@@ -254,24 +311,101 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_LBUTTONDOWN => {
             let lx = (lparam.0 & 0xFFFF) as i16 as f32;
             let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let mut emit_vol: Option<u8> = None;
             if let Ok(mut st) = STATE.lock() {
-                st.pressed = st.layout.as_ref().and_then(|l| l.hit_test(lx, ly));
+                let hit = st.layout.as_ref().and_then(|l| l.hit_test(lx, ly));
+                st.pressed = hit;
+                if hit == Some("slider") {
+                    if let Some(l) = &st.layout {
+                        let vol = l.volume_from_y(ly);
+                        VOLUME.store(vol, Ordering::SeqCst);
+                        let mut f = FLAGS.load(Ordering::SeqCst);
+                        if vol == 0 { f |= FLAG_MUTED; } else { f &= !FLAG_MUTED; }
+                        FLAGS.store(f, Ordering::SeqCst);
+                        st.dragging_vol = true;
+                        st.slider_ticks = 90;
+                        st.last_vol_emit = Some(Instant::now());
+                        emit_vol = Some(vol);
+                        unsafe { SetCapture(hwnd); }
+                    }
+                }
+            }
+            if let Some(vol) = emit_vol {
+                if let Some(cb) = ON_ACTION.get() {
+                    cb(format!("vol:{vol}"));
+                }
             }
             tick(hwnd, true);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let mut emit_vol: Option<u8> = None;
+            let mut dragging = false;
+            if let Ok(mut st) = STATE.lock() {
+                if st.dragging_vol {
+                    dragging = true;
+                    if let Some(l) = &st.layout {
+                        let vol = l.volume_from_y(ly);
+                        VOLUME.store(vol, Ordering::SeqCst);
+                        let mut f = FLAGS.load(Ordering::SeqCst);
+                        if vol == 0 { f |= FLAG_MUTED; } else { f &= !FLAG_MUTED; }
+                        FLAGS.store(f, Ordering::SeqCst);
+                        st.slider_ticks = 90;
+                        let should_emit = st
+                            .last_vol_emit
+                            .is_none_or(|t| t.elapsed().as_millis() >= 25);
+                        if should_emit {
+                            st.last_vol_emit = Some(Instant::now());
+                            emit_vol = Some(vol);
+                        }
+                    }
+                }
+            }
+            if let Some(vol) = emit_vol {
+                if let Some(cb) = ON_ACTION.get() {
+                    cb(format!("vol:{vol}"));
+                }
+            }
+            if dragging {
+                tick(hwnd, true);
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let lx = (lparam.0 & 0xFFFF) as i16 as f32;
             let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            let action = if let Ok(mut st) = STATE.lock() {
-                let hit = st.layout.as_ref().and_then(|l| l.hit_test(lx, ly));
-                let act = if hit.is_some() && hit == st.pressed { hit } else { None };
-                st.pressed = None;
-                act
-            } else {
-                None
-            };
-            if let Some(kind) = action {
+            let mut emit_action: Option<String> = None;
+            let mut was_dragging = false;
+            if let Ok(mut st) = STATE.lock() {
+                if st.dragging_vol {
+                    was_dragging = true;
+                    st.dragging_vol = false;
+                    st.pressed = None;
+                    st.slider_ticks = 75;
+                    if let Some(l) = &st.layout {
+                        let vol = l.volume_from_y(ly);
+                        VOLUME.store(vol, Ordering::SeqCst);
+                        emit_action = Some(format!("vol:{vol}"));
+                    }
+                } else {
+                    let hit = st.layout.as_ref().and_then(|l| l.hit_test(lx, ly));
+                    let act = if hit.is_some() && hit == st.pressed { hit } else { None };
+                    st.pressed = None;
+                    emit_action = match act {
+                        Some("volume") => {
+                            st.slider_ticks = 90;
+                            Some("mute_toggle".to_string())
+                        }
+                        Some(k) if k != "slider" => Some(k.to_string()),
+                        _ => None,
+                    };
+                }
+            }
+            if was_dragging {
+                unsafe { let _ = ReleaseCapture(); }
+            }
+            if let Some(kind) = emit_action {
                 if let Some(cb) = ON_ACTION.get() {
                     cb(kind);
                 }
@@ -279,11 +413,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             tick(hwnd, true);
             LRESULT(0)
         }
+        WM_CAPTURECHANGED => {
+            if let Ok(mut st) = STATE.lock() {
+                st.dragging_vol = false;
+                st.pressed = None;
+            }
+            LRESULT(0)
+        }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as u16) as i16;
-            if let Some(cb) = ON_ACTION.get() {
-                cb(if delta > 0 { "vol_up" } else { "vol_down" });
+            if let Ok(mut st) = STATE.lock() {
+                st.slider_ticks = 90;
+                st.peek_ticks = st.peek_ticks.max(90);
             }
+            if let Some(cb) = ON_ACTION.get() {
+                cb((if delta > 0 { "vol_up" } else { "vol_down" }).to_string());
+            }
+            tick(hwnd, true);
             LRESULT(0)
         }
         WM_TIMER | WM_SYNC => {
@@ -300,6 +446,7 @@ fn hide(hwnd: HWND, st: &mut OverlayState, kill_timer: bool) {
         st.visible = false;
     }
     VISIBLE.store(false, Ordering::Relaxed);
+    SLIDER_OPEN.store(false, Ordering::Relaxed);
     LAST_POS.store(u64::MAX, Ordering::Relaxed);
     if kill_timer && st.timer_on {
         unsafe { let _ = KillTimer(Some(hwnd), TIMER_ID); }
@@ -308,6 +455,8 @@ fn hide(hwnd: HWND, st: &mut OverlayState, kill_timer: bool) {
     st.alpha = 0.0;
     st.leave_ticks = 0;
     st.peek_ticks = 0;
+    st.slider_ticks = 0;
+    st.dragging_vol = false;
     if kill_timer {
         st.prev_flags = 0;
     }
@@ -350,10 +499,40 @@ fn tick(hwnd: HWND, force: bool) {
         return;
     }
     let dpi = unsafe { GetDpiForWindow(pip_hwnd) };
-    let Some(layout) = Layout::for_pip(pip_rect, dpi, flags) else {
+    let mut pt = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut pt) };
+    let in_pip = pt.x >= pip_rect.left && pt.x <= pip_rect.right && pt.y >= pip_rect.top && pt.y <= pip_rect.bottom;
+
+    // Decide whether the vertical volume slider pill should be expanded:
+    // keep it open while dragging, hovering the volume button or slider, or
+    // briefly after wheel/mute adjustments.
+    let mut show_slider = st.dragging_vol || st.slider_ticks > 0;
+    if !show_slider {
+        if let Some(probe) = Layout::for_pip(pip_rect, dpi, flags, false) {
+            if pt.x >= probe.x && pt.x <= probe.x + probe.w && pt.y >= probe.y && pt.y <= probe.y + probe.h {
+                if probe.hit_test((pt.x - probe.x) as f32, (pt.y - probe.y) as f32) == Some("volume") {
+                    show_slider = true;
+                    st.slider_ticks = 30;
+                }
+            }
+        }
+    }
+    let Some(layout) = Layout::for_pip(pip_rect, dpi, flags, show_slider) else {
         hide(hwnd, &mut st, false);
         return;
     };
+    let in_overlay = pt.x >= layout.x && pt.x <= layout.x + layout.w && pt.y >= layout.y && pt.y <= layout.y + layout.h;
+    st.hover = if in_overlay {
+        layout.hit_test((pt.x - layout.x) as f32, (pt.y - layout.y) as f32)
+    } else {
+        None
+    };
+    if st.dragging_vol || matches!(st.hover, Some("volume") | Some("slider")) {
+        st.slider_ticks = 30;
+    } else if st.slider_ticks > 0 {
+        st.slider_ticks -= 1;
+    }
+    SLIDER_OPEN.store(show_slider, Ordering::Relaxed);
 
     // Peek briefly when PiP first opens or when liked/saved flips so the user
     // immediately sees the buttons and state feedback even without hovering.
@@ -363,12 +542,7 @@ fn tick(hwnd: HWND, force: bool) {
     }
     st.prev_flags = flags;
 
-    let mut pt = POINT::default();
-    let _ = unsafe { GetCursorPos(&mut pt) };
-    let in_pip = pt.x >= pip_rect.left && pt.x <= pip_rect.right && pt.y >= pip_rect.top && pt.y <= pip_rect.bottom;
-    let in_overlay = pt.x >= layout.x && pt.x <= layout.x + layout.w && pt.y >= layout.y && pt.y <= layout.y + layout.h;
-
-    if in_pip || in_overlay || st.peek_ticks > 0 {
+    if in_pip || in_overlay || st.peek_ticks > 0 || st.dragging_vol {
         if st.peek_ticks > 0 {
             st.peek_ticks -= 1;
         }
@@ -381,12 +555,6 @@ fn tick(hwnd: HWND, force: bool) {
         }
     }
 
-    st.hover = if in_overlay {
-        layout.hit_test((pt.x - layout.x) as f32, (pt.y - layout.y) as f32)
-    } else {
-        None
-    };
-
     let alpha_u8 = (st.alpha * 255.0).round() as u8;
     if alpha_u8 == 0 {
         if st.visible {
@@ -394,25 +562,42 @@ fn tick(hwnd: HWND, force: bool) {
             st.visible = false;
         }
         VISIBLE.store(false, Ordering::Relaxed);
+        SLIDER_OPEN.store(false, Ordering::Relaxed);
         LAST_POS.store(u64::MAX, Ordering::Relaxed);
         st.layout = Some(layout);
         return;
     }
 
-    let hover_id = match st.hover { Some("like") => 1, Some("save") => 2, Some("download") => 3, _ => 0 };
-    let press_id = match st.pressed { Some("like") => 1, Some("save") => 2, Some("download") => 3, _ => 0 };
-    let key = (layout.x, layout.y, layout.w, layout.h, flags, alpha_u8, hover_id, press_id);
+    let vol = VOLUME.load(Ordering::SeqCst);
+    let hover_id = match st.hover {
+        Some("like") => 1,
+        Some("save") => 2,
+        Some("download") => 3,
+        Some("volume") => 4,
+        Some("slider") => 5,
+        _ => 0,
+    };
+    let press_id = match st.pressed {
+        Some("like") => 1,
+        Some("save") => 2,
+        Some("download") => 3,
+        Some("volume") => 4,
+        Some("slider") => 5,
+        _ => 0,
+    };
+    let key = (layout.x, layout.y, layout.w, layout.h, flags, alpha_u8, hover_id, press_id, vol);
     let visual_changed = !st.visible
         || key.2 != st.last_key.2
         || key.3 != st.last_key.3
         || key.4 != st.last_key.4
         || key.5 != st.last_key.5
         || key.6 != st.last_key.6
-        || key.7 != st.last_key.7;
+        || key.7 != st.last_key.7
+        || key.8 != st.last_key.8;
     let pos_changed = key.0 != st.last_key.0 || key.1 != st.last_key.1;
 
     if force || visual_changed {
-        let pixels = render(&layout, flags, st.hover, st.pressed);
+        let pixels = render(&layout, flags, vol, st.hover, st.pressed);
         push_layered(hwnd, layout.x, layout.y, layout.w, layout.h, alpha_u8, &pixels);
         if !st.visible {
             unsafe {
@@ -571,14 +756,23 @@ fn sd_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     (pax - bax * h).hypot(pay - bay * h)
 }
 
-fn render(layout: &Layout, flags: u8, hover: Option<&'static str>, pressed: Option<&'static str>) -> Vec<u32> {
+/// Rounded box SDF centered at `(0, 0)` with half-extents `(hw, hh)` and corner radius `r`.
+fn sd_rbox(px: f32, py: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let qx = px.abs() - hw + r;
+    let qy = py.abs() - hh + r;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+fn render(layout: &Layout, flags: u8, volume: u8, hover: Option<&'static str>, pressed: Option<&'static str>) -> Vec<u32> {
     let w = layout.w as usize;
     let h = layout.h as usize;
     let mut buf = vec![0u32; w * h];
     let radius = layout.btn_d * 0.5;
-    let stroke = (1.75 * layout.scale).max(1.4);
+    let stroke = (1.65 * layout.scale).max(1.3);
+    let muted = (flags & FLAG_MUTED != 0) || volume == 0;
+    let eff_vol = if muted { 0 } else { volume.min(100) };
 
-    let mut buttons: Vec<(&'static str, f32, f32, bool)> = Vec::with_capacity(3);
+    let mut buttons: Vec<(&'static str, f32, f32, bool)> = Vec::with_capacity(4);
     let mut idx = 0usize;
     if layout.has_like {
         let (cx, cy) = layout.slot_center(idx);
@@ -592,12 +786,67 @@ fn render(layout: &Layout, flags: u8, hover: Option<&'static str>, pressed: Opti
     }
     let (dcx, dcy) = layout.slot_center(idx);
     buttons.push(("download", dcx, dcy, false));
+    idx += 1;
+    let (vcx, vcy) = layout.slot_center(idx);
+    buttons.push(("volume", vcx, vcy, muted));
+
+    // Precompute vertical volume slider pill geometry.
+    let pill_cx = layout.pill_x + layout.pill_w * 0.5;
+    let pill_cy = layout.pill_y + layout.pill_h * 0.5;
+    let pill_hw = layout.pill_w * 0.5;
+    let pill_hh = layout.pill_h * 0.5;
+    let pill_r = pill_hw;
+    let track_r = (2.0 * layout.scale).max(1.5);
+    let thumb_r = (4.6 * layout.scale).max(3.5);
+    let fill_y = layout.track_bot - (layout.track_bot - layout.track_top) * (eff_vol as f32 / 100.0);
 
     for py_i in 0..h {
         let py = py_i as f32 + 0.5;
         for px_i in 0..w {
             let px = px_i as f32 + 0.5;
             let mut col = [0.0f32; 4];
+
+            // Vertical volume slider pill (left of button stack when open).
+            if layout.show_slider {
+                let sd_pill = sd_rbox(px - pill_cx, py - pill_cy, pill_hw - 0.5, pill_hh - 0.5, pill_r - 0.5);
+                if sd_pill <= 1.5 {
+                    let bg_cov = (-sd_pill + 0.5).clamp(0.0, 1.0);
+                    if bg_cov > 0.0 {
+                        let is_active = hover == Some("slider") || pressed == Some("slider");
+                        let bg = if is_active {
+                            [0.12, 0.12, 0.15, 0.88 * bg_cov]
+                        } else {
+                            [0.08, 0.08, 0.10, 0.78 * bg_cov]
+                        };
+                        col = blend_over(col, bg);
+                    }
+                    let rim = (1.0 - (sd_pill + 0.5).abs()).clamp(0.0, 1.0);
+                    if rim > 0.0 {
+                        col = blend_over(col, [1.0, 1.0, 1.0, rim * 0.22]);
+                    }
+                    // Recessed track background.
+                    let d_track = sd_seg(px, py, pill_cx, layout.track_top, pill_cx, layout.track_bot) - track_r;
+                    let tr_cov = (-d_track + 0.5).clamp(0.0, 1.0);
+                    if tr_cov > 0.0 {
+                        col = blend_over(col, [1.0, 1.0, 1.0, 0.22 * tr_cov]);
+                    }
+                    // Filled volume level from bottom to fill_y.
+                    if eff_vol > 0 {
+                        let d_fill = sd_seg(px, py, pill_cx, fill_y, pill_cx, layout.track_bot) - track_r;
+                        let fl_cov = (-d_fill + 0.5).clamp(0.0, 1.0);
+                        if fl_cov > 0.0 {
+                            col = blend_over(col, [1.0, 1.0, 1.0, 0.92 * fl_cov]);
+                        }
+                    }
+                    // Circular draggable thumb.
+                    let d_thumb = (px - pill_cx).hypot(py - fill_y) - thumb_r;
+                    let th_cov = (-d_thumb + 0.5).clamp(0.0, 1.0);
+                    if th_cov > 0.0 {
+                        let rgb = if muted { [1.0, 0.35, 0.38] } else { [1.0, 1.0, 1.0] };
+                        col = blend_over(col, [rgb[0], rgb[1], rgb[2], th_cov]);
+                    }
+                }
+            }
 
             for &(kind, cx, cy, active) in &buttons {
                 let dist = (px - cx).hypot(py - cy);
@@ -648,7 +897,7 @@ fn render(layout: &Layout, flags: u8, hover: Option<&'static str>, pressed: Opti
                     } else {
                         ((stroke * 0.5 - sd.abs() + 0.5).clamp(0.0, 1.0), [1.0, 1.0, 1.0])
                     }
-                } else {
+                } else if kind == "download" {
                     // Download arrow + tray bar.
                     let s = layout.btn_d * 0.22;
                     let dx = px - cx;
@@ -659,6 +908,36 @@ fn render(layout: &Layout, flags: u8, hover: Option<&'static str>, pressed: Opti
                     let d4 = sd_seg(dx, dy, -s * 0.85, s * 1.05, s * 0.85, s * 1.05);
                     let d = d1.min(d2).min(d3).min(d4);
                     ((stroke * 0.55 - d + 0.5).clamp(0.0, 1.0), [1.0, 1.0, 1.0])
+                } else {
+                    // Speaker cone + sound waves (or X when muted).
+                    let s = layout.btn_d * 0.23;
+                    let dx = px - cx;
+                    let dy = py - cy;
+                    // Speaker body outline (trapezoid on left half).
+                    let b1 = sd_seg(dx, dy, -s * 1.05, -s * 0.42, -s * 0.52, -s * 0.42);
+                    let b2 = sd_seg(dx, dy, -s * 1.05, s * 0.42, -s * 0.52, s * 0.42);
+                    let b3 = sd_seg(dx, dy, -s * 1.05, -s * 0.42, -s * 1.05, s * 0.42);
+                    let b4 = sd_seg(dx, dy, -s * 0.52, -s * 0.42, s * 0.05, -s * 0.92);
+                    let b5 = sd_seg(dx, dy, -s * 0.52, s * 0.42, s * 0.05, s * 0.92);
+                    let b6 = sd_seg(dx, dy, s * 0.05, -s * 0.92, s * 0.05, s * 0.92);
+                    let mut d = b1.min(b2).min(b3).min(b4).min(b5).min(b6);
+                    if active {
+                        // Muted 'X' on the right side.
+                        let x1 = sd_seg(dx, dy, s * 0.45, -s * 0.45, s * 1.15, s * 0.45);
+                        let x2 = sd_seg(dx, dy, s * 0.45, s * 0.45, s * 1.15, -s * 0.45);
+                        d = d.min(x1).min(x2);
+                        ((stroke * 0.52 - d + 0.5).clamp(0.0, 1.0), [1.0, 0.35, 0.38])
+                    } else {
+                        // Inner sound wave arc (shown for vol > 0).
+                        if eff_vol > 0 && dx > s * 0.25 && dy.abs() <= (dx - s * 0.05) * 1.15 {
+                            let r1 = (dx - s * 0.05).hypot(dy);
+                            d = d.min((r1 - s * 0.58).abs());
+                            if eff_vol >= 50 {
+                                d = d.min((r1 - s * 1.02).abs());
+                            }
+                        }
+                        ((stroke * 0.52 - d + 0.5).clamp(0.0, 1.0), [1.0, 1.0, 1.0])
+                    }
                 };
                 if icon_cov > 0.0 {
                     col = blend_over(col, [icon_rgb[0], icon_rgb[1], icon_rgb[2], icon_cov]);
@@ -679,22 +958,35 @@ mod tests {
     fn layout_and_hit_test() {
         let pip = RECT { left: 1000, top: 200, right: 1360, bottom: 840 };
         let flags = FLAG_OPEN | FLAG_CAN_LIKE | FLAG_CAN_SAVE;
-        let l = Layout::for_pip(pip, 144, flags).expect("layout");
+        let l = Layout::for_pip(pip, 144, flags, false).expect("layout");
         assert!(l.x > pip.left && l.x + l.w < pip.right);
-        assert!(l.y > pip.top + 40 && l.y + l.h < pip.bottom - 60);
+        assert!(l.y > pip.top + 40 && l.y + l.h < pip.bottom - 50);
         let (lx, ly) = l.slot_center(0);
         assert_eq!(l.hit_test(lx, ly), Some("like"));
         let (sx, sy) = l.slot_center(1);
         assert_eq!(l.hit_test(sx, sy), Some("save"));
+        let (dx, dy) = l.slot_center(2);
+        assert_eq!(l.hit_test(dx, dy), Some("download"));
+        let (vx, vy) = l.slot_center(3);
+        assert_eq!(l.hit_test(vx, vy), Some("volume"));
         assert_eq!(l.hit_test(0.0, 0.0), None);
+
+        // With slider expanded, right edge stays pinned and slider hits & maps 0..=100.
+        let ls = Layout::for_pip(pip, 144, flags, true).expect("layout with slider");
+        assert_eq!(l.x + l.w, ls.x + ls.w, "right edge must stay pinned when slider opens");
+        assert_eq!(ls.hit_test(ls.pill_x + ls.pill_w * 0.5, ls.pill_y + ls.pill_h * 0.5), Some("slider"));
+        assert_eq!(ls.volume_from_y(ls.track_top), 100);
+        assert_eq!(ls.volume_from_y(ls.track_bot), 0);
+        let mid = ls.volume_from_y((ls.track_top + ls.track_bot) * 0.5);
+        assert!((49..=51).contains(&mid));
     }
 
     #[test]
     fn render_active_and_inactive() {
         let pip = RECT { left: 0, top: 0, right: 360, bottom: 640 };
-        let l = Layout::for_pip(pip, 96, FLAG_OPEN | FLAG_CAN_LIKE | FLAG_CAN_SAVE).unwrap();
-        let off = render(&l, FLAG_OPEN | FLAG_CAN_LIKE | FLAG_CAN_SAVE, None, None);
-        let on = render(&l, FLAG_OPEN | FLAG_CAN_LIKE | FLAG_CAN_SAVE | FLAG_LIKED | FLAG_SAVED, Some("like"), None);
+        let l = Layout::for_pip(pip, 96, FLAG_OPEN | FLAG_CAN_LIKE | FLAG_CAN_SAVE, true).unwrap();
+        let off = render(&l, FLAG_OPEN | FLAG_CAN_LIKE | FLAG_CAN_SAVE, 75, None, None);
+        let on = render(&l, FLAG_OPEN | FLAG_CAN_LIKE | FLAG_CAN_SAVE | FLAG_LIKED | FLAG_SAVED | FLAG_MUTED, 0, Some("slider"), None);
         assert_eq!(off.len(), (l.w * l.h) as usize);
         assert_ne!(off, on);
         // Verify premultiplied invariant: r,g,b <= a for every pixel.
