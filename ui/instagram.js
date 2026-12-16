@@ -18,6 +18,57 @@
 
   const IG_POST = /\/(p|reel|reels|tv|stories)\/[\w.-]+/;
   const IG_STORY = /^\/stories\/([^/]+)(?:\/(\d+))?/;
+
+  // Passively capture direct CDN video/image URLs from Instagram's own story API responses.
+  const storyMedia = new Map(); // storyId -> { video, image, user }
+  const storyLatestByUser = new Map(); // username -> { id, video, image }
+  function harvestStories(obj, userHint, depth = 0) {
+    if (!obj || typeof obj !== 'object' || depth > 12) return;
+    if (Array.isArray(obj)) {
+      for (let i = 0; i < obj.length && i < 80; i++) harvestStories(obj[i], userHint, depth + 1);
+      return;
+    }
+    const u = (obj.user && typeof obj.user.username === 'string' && obj.user.username)
+      || (obj.owner && typeof obj.owner.username === 'string' && obj.owner.username)
+      || userHint;
+    const pk = obj.pk || obj.id;
+    const vid = Array.isArray(obj.video_versions) && obj.video_versions[0] && obj.video_versions[0].url;
+    const img = obj.image_versions2 && Array.isArray(obj.image_versions2.candidates) && obj.image_versions2.candidates[0] && obj.image_versions2.candidates[0].url;
+    if (pk && (vid || img)) {
+      const key = String(pk).split('_')[0];
+      const rec = { id: key, video: typeof vid === 'string' ? vid : '', image: typeof img === 'string' ? img : '', user: u || '' };
+      storyMedia.set(key, rec);
+      if (storyMedia.size > 200) storyMedia.delete(storyMedia.keys().next().value);
+      if (u) storyLatestByUser.set(u.toLowerCase(), rec);
+    }
+    for (const k of Object.keys(obj)) {
+      if (k === 'video_versions' || k === 'image_versions2') continue;
+      const val = obj[k];
+      if (val && typeof val === 'object') harvestStories(val, u, depth + 1);
+    }
+  }
+  const STORY_API = /\/graphql|\/api\/v1\/feed\/reels_media|\/api\/v1\/stories\//;
+  const origFetch = window.fetch;
+  window.fetch = async function (input, init) {
+    const res = await origFetch.apply(this, arguments);
+    const url = typeof input === 'string' ? input : input && input.url || '';
+    if (STORY_API.test(url) && res.ok) {
+      res.clone().json().then((d) => harvestStories(d, '')).catch(() => {});
+    }
+    return res;
+  };
+  const XHR = XMLHttpRequest.prototype;
+  const origOpen = XHR.open;
+  XHR.open = function (m, url) { this.__rdIgUrl = String(url || ''); return origOpen.apply(this, arguments); };
+  const origSend = XHR.send;
+  XHR.send = function () {
+    if (STORY_API.test(this.__rdIgUrl || '')) {
+      this.addEventListener('load', () => {
+        try { if (this.responseText) harvestStories(JSON.parse(this.responseText), ''); } catch (e) {}
+      }, { once: true });
+    }
+    return origSend.apply(this, arguments);
+  };
   function igPostUrl(frame) {
     if (IG_STORY.test(location.pathname)) return location.href.split('?')[0];
     const art = frame.closest('article');
@@ -54,6 +105,39 @@
   }
   async function igDownload(frame) {
     const url = igPostUrl(frame);
+    const sm = location.pathname.match(IG_STORY);
+    if (sm) {
+      const user = sm[1].toLowerCase();
+      const sid = sm[2] || '';
+      const rec = (sid && storyMedia.get(sid)) || storyLatestByUser.get(user);
+      const v = frame.querySelector('video') || document.querySelector('video');
+      const name = igName(url, frame);
+      if (v) {
+        const direct = (v.currentSrc && v.currentSrc.startsWith('https://') ? v.currentSrc : '')
+          || (rec && rec.video && rec.video.startsWith('https://') ? rec.video : '');
+        if (direct) {
+          post({ t: 'dl', url, video: false, images: [direct], name });
+          return;
+        }
+      }
+      const imgs = [...frame.querySelectorAll('img')]
+        .filter((img) => box(img).width >= 150)
+        .map(largest)
+        .filter((u) => u.startsWith('https://'));
+      const photo = imgs[0] || (rec && rec.image && rec.image.startsWith('https://') ? rec.image : '');
+      if (photo && !v) {
+        post({ t: 'dl', url, video: false, images: [photo], name });
+        return;
+      }
+      if (rec && rec.video && rec.video.startsWith('https://')) {
+        post({ t: 'dl', url, video: false, images: [rec.video], name });
+        return;
+      }
+      if (photo) {
+        post({ t: 'dl', url, video: false, images: [photo], name });
+        return;
+      }
+    }
     const images = new Map();
     let video = false;
     const collect = () => {

@@ -479,7 +479,7 @@ fn safe_name(s: &str) -> String {
 /// The image type from a link's path, e.g. ".../photo.jpeg?sig=..." -> "jpeg".
 fn ext_of(url: &str) -> &'static str {
     let path = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
-    for e in ["jpeg", "jpg", "png", "webp", "heic", "avif", "gif"] {
+    for e in ["mp4", "webm", "jpeg", "jpg", "png", "webp", "heic", "avif", "gif"] {
         if path.ends_with(&format!(".{e}")) {
             return e;
         }
