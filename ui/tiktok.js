@@ -334,7 +334,9 @@
         if (e >= 1) { morph = null; post({ t: 'pipsettled' }); }
       }
       if (v.paused && !window.__rdUserPaused && document.pictureInPictureElement === v) {
+        v.__rdSyncingPlay = true;
         v.play().catch(() => {});
+        setTimeout(() => { v.__rdSyncingPlay = false; }, 0);
       }
       const fade = spring(now - fadeFrom);
       const moving = !!morph || fade < 1;
@@ -369,8 +371,16 @@
 
     let sound = null;
     const postSound = () => [...document.querySelectorAll('audio, video')].filter((m) => m !== v && !m.paused)[0] || null;
-    v.addEventListener('pause', () => { if (!document.pictureInPictureElement) return; sound = postSound(); if (sound) sound.pause(); });
-    v.addEventListener('play', () => { if (sound) sound.play().catch(() => {}); sound = null; });
+    v.addEventListener('pause', () => {
+      if (v.__rdSyncingPlay || !document.pictureInPictureElement) return;
+      sound = postSound();
+      if (sound) sound.pause();
+    });
+    v.addEventListener('play', () => {
+      if (v.__rdSyncingPlay) return;
+      if (sound) sound.play().catch(() => {});
+      sound = null;
+    });
     v.addEventListener('volumechange', () => {
       if (v.__rdSyncing) { v.__rdSyncing = false; return; }
       if (!document.pictureInPictureElement) return;

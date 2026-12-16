@@ -162,7 +162,9 @@ fn logical_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
 fn browser_args(low_memory: bool, disable_gpu: bool, proxy: &str) -> String {
     let mut a = String::from(
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackForwardCache,MediaRouter,GlobalMediaControlsCastStartStop,CastMediaRouteProvider \
-         --autoplay-policy=no-user-gesture-required",
+         --autoplay-policy=no-user-gesture-required \
+         --disable-background-timer-throttling \
+         --disable-backgrounding-occluded-windows",
     );
     if low_memory {
         a.push_str(" --enable-low-end-device-mode");
@@ -1350,8 +1352,13 @@ impl App {
             self.in_tray = true;
             win::set_tray_icon(self.hwnd, true);
         }
-        if let Some((_, wv)) = self.active() {
-            let _ = wv.set_memory_usage_level(if min { MemoryUsageLevel::Low } else { MemoryUsageLevel::Normal });
+        if let Some((id, wv)) = self.active() {
+            let level = if min && self.pip_tab != Some(id) {
+                MemoryUsageLevel::Low
+            } else {
+                MemoryUsageLevel::Normal
+            };
+            let _ = wv.set_memory_usage_level(level);
         }
     }
 

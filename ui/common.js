@@ -245,7 +245,11 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
       const m = pipMedia();
       const mv = getMirror();
       if (m && mv) {
-        if (m.paused !== mv.paused) { if (m.paused) mv.pause(); else mv.play().catch(() => {}); }
+        if (m.paused !== mv.paused) {
+          mv.__rdSyncingPlay = true;
+          if (m.paused) mv.pause(); else mv.play().catch(() => {});
+          setTimeout(() => { mv.__rdSyncingPlay = false; }, 0);
+        }
         if (pipMuted != null && m.muted !== pipMuted) m.muted = pipMuted;
         else if (pipMuted == null && mv.muted !== m.muted) { mv.__rdSyncing = true; mv.muted = m.muted; }
       }
