@@ -329,7 +329,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     pipStyle.textContent = `
       html[data-rd-pip] video:not([data-rd-mirror]),
       html[data-rd-pip] [class*="DivPhotoPlayerContainer"] img,
-      html[data-rd-pip] [class*="DivPhotoVideoContainer"] img { clip-path: inset(0 0 100% 0) !important; }
+      html[data-rd-pip] [class*="DivPhotoVideoContainer"] img { opacity: 0.01 !important; }
       #rd-pip-label { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2147483646;
         display: none; align-items: center; gap: 10px; padding: 12px 18px; border-radius: 999px; pointer-events: none;
         background: rgba(20, 20, 24, .82); color: #fff; font: 600 14px/1 system-ui, 'Segoe UI', sans-serif; }

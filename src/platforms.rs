@@ -173,7 +173,17 @@ pub fn host_of(url: &str) -> Option<String> {
 
 /// The sites' own image servers: the only places in-page picture downloads may
 /// come from, so a page script can't make RotMaxxing save arbitrary files.
-const MEDIA_HOSTS: &[&str] = &["tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com", "ibyteimg.com", "cdninstagram.com", "fbcdn.net"];
+const MEDIA_HOSTS: &[&str] = &[
+    "tiktokcdn.com",
+    "tiktokcdn-us.com",
+    "tiktokcdn-eu.com",
+    "tiktokcdn-in.com",
+    "ibyteimg.com",
+    "byteimg.com",
+    "muscdn.com",
+    "cdninstagram.com",
+    "fbcdn.net",
+];
 
 pub fn is_media_url(url: &str) -> bool {
     url.starts_with("https://") && host_of(url).is_some_and(|h| matches_any(&h, MEDIA_HOSTS))
@@ -183,7 +193,9 @@ pub fn is_media_url(url: &str) -> bool {
 pub fn is_post_url(url: &str) -> bool {
     url.starts_with("https://")
         && host_of(url).is_some_and(|h| matches_any(&h, &["tiktok.com", "instagram.com"]))
-        && ["/video/", "/photo/", "/p/", "/reel/", "/reels/", "/tv/"].iter().any(|p| url.contains(p))
+        && ["/video/", "/photo/", "/story/", "/p/", "/reel/", "/reels/", "/tv/", "/stories/"]
+            .iter()
+            .any(|p| url.contains(p))
 }
 
 fn matches_any(host: &str, list: &[&str]) -> bool {

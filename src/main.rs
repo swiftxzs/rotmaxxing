@@ -61,8 +61,8 @@ const PIP_JS: &str = r#"(async () => {
 
 const MEDIA_URL_JS: &str = r#"(() => {
   const href = location.href;
-  if (/tiktok\.com\/@[^/]+\/(video|photo)\/\d+/.test(href) ||
-      /instagram\.com\/(?:[^/]+\/)?(p|reel|reels|tv)\/[^/?#]+/.test(href)) return href.split('?')[0];
+  if (/tiktok\.com\/@[^/]+\/(video|photo|story)\/\d+/.test(href) ||
+      /instagram\.com\/(?:[^/]+\/)?(p|reel|reels|tv|stories)\/[^/?#]+/.test(href)) return href.split('?')[0];
   const visible = (el) => { const r = el.getBoundingClientRect();
     const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
     const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); return w * h; };

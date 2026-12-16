@@ -16,8 +16,10 @@
     return f;
   }
 
-  const IG_POST = /\/(p|reel|reels|tv)\/[\w-]+/;
+  const IG_POST = /\/(p|reel|reels|tv|stories)\/[\w.-]+/;
+  const IG_STORY = /^\/stories\/([^/]+)(?:\/(\d+))?/;
   function igPostUrl(frame) {
+    if (IG_STORY.test(location.pathname)) return location.href.split('?')[0];
     const art = frame.closest('article');
     if (art) {
       const a = art.querySelector('a[href*="/p/"] time, a[href*="/reel/"] time');
@@ -27,6 +29,8 @@
     return IG_POST.test(location.pathname) ? location.href.split('?')[0] : '';
   }
   function igName(url, frame) {
+    const sm = location.pathname.match(IG_STORY);
+    if (sm) return `${sm[1]} - story-${sm[2] || Date.now()}`;
     const m = url.match(/instagram\.com\/(?:([\w.]+)\/)?(?:p|reel|reels|tv)\/([\w-]+)/);
     let author = m && m[1];
     if (!author) {
@@ -70,17 +74,51 @@
     for (let i = 0, prev; i < steps && (prev = carouselArrow(frame, 'prev')); i++) { prev.click(); await sleep(150); }
     post({ t: 'dl', url, video: video && !!url, images: [...images.values()], name: igName(url, frame) });
   }
+  function igDownloadProfile(img) {
+    const u = largest(img);
+    const user = (location.pathname.match(/^\/([^/]+)\//)?.[1]) || 'instagram';
+    if (u.startsWith('https://')) {
+      post({ t: 'dl', url: location.href.split('?')[0], images: [u], name: `${user} - profile` });
+    } else {
+      post({ t: 'dl', url: '', images: [] });
+    }
+  }
   function igScan() {
+    const isStory = IG_STORY.test(location.pathname);
     for (const m of document.querySelectorAll('img, video')) {
       const r = box(m);
-      if (r.width < 280 || r.height < 200 || m.closest('a[href*="/p/"], a[href*="/reel/"], header, nav')) continue;
-      if (!m.closest('article, [role="dialog"], main')) continue;
-      if (m.closest('main') && !m.closest('article, [role="dialog"]') && !IG_POST.test(location.pathname)) continue;
+      if (r.width < 240 || r.height < 200 || m.closest('a[href*="/p/"], a[href*="/reel/"], header, nav')) continue;
+      if (!isStory) {
+        if (!m.closest('article, [role="dialog"], main')) continue;
+        if (m.closest('main') && !m.closest('article, [role="dialog"]') && !IG_POST.test(location.pathname)) continue;
+      } else if (r.height < 300) {
+        continue;
+      }
       const frame = frameOf(m);
       if (frame.querySelector(':scope > .rm-dl') || frame.closest('.rm-dl-frame')?.querySelector('.rm-dl')) continue;
       if (getComputedStyle(frame).position === 'static') frame.style.position = 'relative';
       frame.classList.add('rm-dl-frame');
-      frame.appendChild(makeButton('rm-dl-ig', () => igDownload(frame)));
+      const b = makeButton('rm-dl-ig', () => igDownload(frame));
+      if (isStory) { b.style.top = '58px'; b.style.right = '12px'; }
+      frame.appendChild(b);
+    }
+    // Instagram Profile picture download button.
+    if (!isStory) {
+      const hdr = document.querySelector('main header');
+      if (hdr) {
+        const av = [...hdr.querySelectorAll('img')].find((img) => {
+          const r = box(img);
+          return r.width >= 70 && r.height >= 70 && r.width <= 260 && Math.abs(r.width - r.height) < 12;
+        });
+        const host = av && (av.closest('span, div, button') || av.parentElement);
+        if (av && host && !host.querySelector(':scope > .rm-dl')) {
+          if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+          const b = makeButton('rm-dl-ig', () => igDownloadProfile(av));
+          b.style.top = 'auto'; b.style.bottom = '2px'; b.style.right = '2px';
+          b.style.width = '28px'; b.style.height = '28px';
+          host.appendChild(b);
+        }
+      }
     }
   }
 

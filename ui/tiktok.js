@@ -89,18 +89,19 @@
 
   // ---- Downloads ------------------------------------------------------------
   function ttCurrent() {
-    const fromUrl = location.pathname.match(/^\/@([^/]+)\/(video|photo)\/(\d+)/);
+    const fromUrl = location.pathname.match(/^\/@([^/]+)\/(video|photo|story)\/(\d+)/);
     const author = fromUrl ? fromUrl[1] :
-      (document.querySelector('[data-e2e="anchoring-description-layer"] a[href^="/@"], [data-e2e="browse-username"], a[data-e2e="video-author-avatar"]')
-        ?.getAttribute('href') || '').replace(/^\/@/, '').split(/[/?]/)[0];
+      (document.querySelector('[data-e2e="anchoring-description-layer"] a[href^="/@"], [data-e2e="browse-username"], a[data-e2e="video-author-avatar"], [data-e2e="user-title"]')
+        ?.getAttribute('href') || document.querySelector('[data-e2e="user-title"]')?.textContent || '').trim().replace(/^@|^\/@/, '').split(/[/?]/)[0];
     const idEl = document.querySelector('[data-e2e="anchoring-player-column"] [id^="xgwrapper-"]') || document.querySelector('[data-more-menu-item-id]');
     const id = fromUrl ? fromUrl[3] : (idEl && (idEl.getAttribute('data-more-menu-item-id') || idEl.id.split('-').pop()));
+    const kind = fromUrl ? fromUrl[2] : 'video';
     const photoBox = [...document.querySelectorAll('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]')]
       .sort((a, b) => box(b).height - box(a).height)[0];
-    return { author, id, photoBox: photoBox && box(photoBox).height > 100 ? photoBox : null };
+    return { author, id, kind, photoBox: photoBox && box(photoBox).height > 100 ? photoBox : null };
   }
   async function ttDownload() {
-    const { author, id, photoBox } = ttCurrent();
+    const { author, id, kind, photoBox } = ttCurrent();
     if (!id) { post({ t: 'dl', url: '', images: [] }); return; }
     const name = (author || 'tiktok') + ' - ' + id;
     if (photoBox) {
@@ -112,7 +113,38 @@
       }
       post({ t: 'dl', url: `https://www.tiktok.com/@${author}/photo/${id}`, images: [...images.values()], name });
     } else {
-      post({ t: 'dl', url: `https://www.tiktok.com/@${author || 'tiktok'}/video/${id}`, video: true, images: [], name });
+      const seg = kind === 'story' ? 'story' : 'video';
+      post({ t: 'dl', url: `https://www.tiktok.com/@${author || 'tiktok'}/${seg}/${id}`, video: true, images: [], name });
+    }
+  }
+  function ttDownloadStory(root) {
+    const { author, id } = ttCurrent();
+    const user = author || (location.pathname.match(/^\/@([^/]+)/)?.[1]) || 'tiktok';
+    const v = root.querySelector('video');
+    if (v && id) {
+      post({ t: 'dl', url: `https://www.tiktok.com/@${user}/video/${id}`, video: true, images: [], name: `${user} - story-${id}` });
+      return;
+    }
+    const imgs = [...root.querySelectorAll('img')]
+      .filter((i) => box(i).width > 160 && box(i).height > 160)
+      .map(largest)
+      .filter((u) => u.startsWith('https://'));
+    if (imgs.length) {
+      post({ t: 'dl', url: location.href.split('?')[0], images: [imgs[0]], name: `${user} - story-${id || Date.now()}` });
+    } else if (id) {
+      post({ t: 'dl', url: `https://www.tiktok.com/@${user}/video/${id}`, video: true, images: [], name: `${user} - story-${id}` });
+    } else {
+      post({ t: 'dl', url: '', images: [] });
+    }
+  }
+  function ttDownloadAvatar(avatarEl) {
+    const img = avatarEl.querySelector('img') || (avatarEl.tagName === 'IMG' ? avatarEl : null);
+    const u = img ? largest(img) : '';
+    const user = (location.pathname.match(/^\/@([^/]+)/)?.[1]) || 'tiktok';
+    if (u.startsWith('https://')) {
+      post({ t: 'dl', url: location.href.split('?')[0], images: [u], name: `${user} - profile` });
+    } else {
+      post({ t: 'dl', url: '', images: [] });
     }
   }
   function ttScan() {
@@ -130,6 +162,34 @@
       const column = slot.parentElement;
       if (!column || column.querySelector(':scope > .rm-dl')) continue;
       slot.after(makeButton('rm-dl-tt', ttDownload));
+    }
+    // TikTok Profile avatar download button.
+    for (const av of document.querySelectorAll('[data-e2e="user-avatar"]')) {
+      const r = box(av);
+      if (r.width < 60 || r.height < 60) continue;
+      const host = av.parentElement || av;
+      if (host.querySelector(':scope > .rm-dl')) continue;
+      if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+      const b = makeButton('rm-dl-ig', () => ttDownloadAvatar(av));
+      b.style.top = 'auto'; b.style.bottom = '2px'; b.style.right = '2px';
+      b.style.width = '28px'; b.style.height = '28px';
+      host.appendChild(b);
+    }
+    // TikTok Story viewer download button.
+    const isStory = /\/story\/|\/stories\//i.test(location.pathname);
+    for (const st of document.querySelectorAll('[class*="StoryPlayer"], [class*="StoryContainer"], [data-e2e*="story-player"]')) {
+      const r = box(st);
+      if (r.width < 200 || r.height < 260 || st.querySelector(':scope > .rm-dl')) continue;
+      if (getComputedStyle(st).position === 'static') st.style.position = 'relative';
+      st.appendChild(makeButton('rm-dl-ig', () => ttDownloadStory(st)));
+    }
+    if (isStory) {
+      const v = [...document.querySelectorAll('video')].find((x) => !x.__rdMirror && box(x).width > 200 && box(x).height > 260);
+      const root = v && v.parentElement;
+      if (root && !root.querySelector(':scope > .rm-dl')) {
+        if (getComputedStyle(root).position === 'static') root.style.position = 'relative';
+        root.appendChild(makeButton('rm-dl-ig', () => ttDownloadStory(root)));
+      }
     }
   }
 
@@ -156,14 +216,19 @@
   function currentMedia(skipEl) {
     const photos = [...document.querySelectorAll('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]')];
     const videos = [...document.querySelectorAll('video')].filter((v) => v.readyState > 0 && v !== skipEl);
-    const shown = (el) => !el.checkVisibility || el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const shown = (el) => !el.checkVisibility || el.checkVisibility({ visibilityProperty: true });
     const best = [...photos, ...videos].filter(shown).map((el) => [el, onScreen(el)]).filter(([, a]) => a > 20000).sort((a, b) => b[1] - a[1])[0];
-    if (!best) return null;
-    const el = best[0];
-    if (el.tagName === 'VIDEO') return { video: el };
-    const img = el.querySelector('.swiper-slide-active img') ||
-      [...el.querySelectorAll('img')].sort((a, b) => onScreen(b) - onScreen(a))[0];
-    return img ? { photo: img } : null;
+    if (best) {
+      const el = best[0];
+      if (el.tagName === 'VIDEO') return { video: el };
+      const img = el.querySelector('.swiper-slide-active img') ||
+        [...el.querySelectorAll('img')].sort((a, b) => onScreen(b) - onScreen(a))[0];
+      return img ? { photo: img } : null;
+    }
+    // Fallback when main window is minimized/shrunk: keep tracking the active playing or ready video.
+    const playing = videos.find((v) => !v.paused && v.readyState >= 2 && v.videoWidth > 0)
+      || videos.find((v) => v.readyState >= 2 && v.videoWidth > 0);
+    return playing ? { video: playing } : null;
   }
   window.__rdPhotoPipMirror = null;
   window.__rdMirrorVideo = null;
@@ -182,7 +247,15 @@
     const loadImage = (src) => {
       let im = images.get(src);
       if (!im) {
-        im = new Image(); im.crossOrigin = 'anonymous'; im.src = src;
+        im = new Image();
+        im.crossOrigin = 'anonymous';
+        im.onerror = () => {
+          if (!im.__retried) {
+            im.__retried = true;
+            im.src = src + (src.includes('?') ? '&' : '?') + '_rd=1';
+          }
+        };
+        im.src = src;
         images.set(src, im);
         if (images.size > 8) images.delete(images.keys().next().value);
       }
@@ -260,21 +333,25 @@
         if (isFinite(nw) && isFinite(nh) && (nw !== W || nh !== H)) { W = canvas.width = nw; H = canvas.height = nh; ctx.imageSmoothingQuality = 'high'; }
         if (e >= 1) { morph = null; post({ t: 'pipsettled' }); }
       }
+      if (v.paused && !window.__rdUserPaused && document.pictureInPictureElement === v) {
+        v.play().catch(() => {});
+      }
       const fade = spring(now - fadeFrom);
       const moving = !!morph || fade < 1;
       const srcReady = !!(src && ready(src));
       const live = srcReady && src.tagName === 'VIDEO' && !src.paused;
-      if (moving || live || !settled) {
+      const hasPrevFrame = hasPrev && prev.width > 0 && prev.height > 0;
+      if ((moving || live || !settled) && (srcReady || hasPrevFrame)) {
         ctx.globalAlpha = 1;
         ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
-        if (hasPrev && prev.width > 0 && prev.height > 0 && (fade < 1 || !srcReady)) {
-          ctx.drawImage(prev, ...cover(prev.width, prev.height));
+        if (hasPrevFrame && (fade < 1 || !srcReady)) {
+          try { ctx.drawImage(prev, ...cover(prev.width, prev.height)); } catch (e) {}
         }
         if (srcReady) {
           const [dw, dh] = dims(src);
           if (dw > 0 && dh > 0) {
-            ctx.globalAlpha = hasPrev && fade < 1 ? fade : 1;
-            ctx.drawImage(src, ...cover(dw, dh));
+            ctx.globalAlpha = hasPrevFrame && fade < 1 ? fade : 1;
+            try { ctx.drawImage(src, ...cover(dw, dh)); } catch (e) {}
             ctx.globalAlpha = 1;
           }
         }
