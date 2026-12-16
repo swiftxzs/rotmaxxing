@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const LATEST: &str = "https://api.github.com/repos/swiftxzs/rotmaxxing/releases/latest";
+const WEB_LATEST: &str = "https://github.com/swiftxzs/rotmaxxing/releases/latest";
 const MSI: &str = "RotMaxxing-x64.msi";
 const UA: &str = "RotMaxxing-updater";
 /// GitHub sends release assets from these hosts only.
@@ -102,8 +103,46 @@ pub fn check() -> Result<Option<Release>, String> {
     check_against(CURRENT)
 }
 
+fn parse_msi_sha256_from_html(html: &str) -> Option<String> {
+    let idx = html.find(MSI)?;
+    let tail = &html[idx..];
+    let end = tail.find("</li>").unwrap_or(tail.len().min(4096));
+    let slice = &tail[..end];
+    let s = slice.find("sha256:")?;
+    let hex = slice.get(s + 7..s + 7 + 64)?;
+    hex.bytes().all(|b| b.is_ascii_hexdigit()).then(|| hex.to_ascii_lowercase())
+}
+
+fn check_via_web(current: &str) -> Result<Option<Release>, String> {
+    let body = crate::http::get_bytes(WEB_LATEST, UA, &[("Accept", "application/json")], 128 * 1024)?;
+    let v: Value = serde_json::from_slice(&body).map_err(|_| "GitHub sent something unexpected".to_string())?;
+    let tag = v["tag_name"].as_str().ok_or("No release found")?;
+    if !is_newer(tag, current) {
+        return Ok(None);
+    }
+    let version = tag.trim_start_matches(['v', 'V']);
+    if !is_safe_version(version) {
+        return Err("Release version contains unexpected characters".into());
+    }
+    let assets_url = format!("{REPO_PREFIX}releases/expanded_assets/{tag}");
+    let html_bytes = crate::http::get_bytes(&assets_url, UA, &[], 512 * 1024)?;
+    let html = String::from_utf8_lossy(&html_bytes);
+    let sha = parse_msi_sha256_from_html(&html).ok_or("The new release has no verified installer yet")?;
+    Ok(Some(Release {
+        version: version.to_string(),
+        notes: format!("RotMaxxing {version} is ready to install."),
+        page: format!("{REPO_PREFIX}releases/tag/{tag}"),
+        msi_url: format!("{REPO_PREFIX}releases/download/{tag}/{MSI}"),
+        msi_size: 0,
+        msi_sha256: Some(sha),
+    }))
+}
+
 fn check_against(current: &str) -> Result<Option<Release>, String> {
-    let body = crate::http::get_bytes(LATEST, UA, &[("Accept", "application/vnd.github+json")], 512 * 1024)?;
+    let body = match crate::http::get_bytes(LATEST, UA, &[("Accept", "application/vnd.github+json")], 512 * 1024) {
+        Ok(b) => b,
+        Err(_) => return check_via_web(current),
+    };
     let v: Value = serde_json::from_slice(&body).map_err(|_| "GitHub sent something unexpected".to_string())?;
     let tag = v["tag_name"].as_str().ok_or("No release found")?;
     if v["draft"].as_bool() == Some(true) || v["prerelease"].as_bool() == Some(true) || !is_newer(tag, current) {
@@ -246,5 +285,16 @@ mod tests {
         // Invalid magic header must fail
         valid_ole[0] = 0x00;
         assert!(verify_msi_bytes(&valid_ole, 0, Some(&digest)).is_err());
+    }
+
+    #[test]
+    fn parse_expanded_assets_extracts_msi_sha256() {
+        let fake_html = r#"<li><a href="/x/RotMaxxing-x64.msi"><span>RotMaxxing-x64.msi</span></a>
+            <span>sha256:c05cc8a508830a46daea4009a6c3bb46778a6be1388a277ccc9427e2b53f96f0</span></li>"#;
+        assert_eq!(
+            parse_msi_sha256_from_html(fake_html).as_deref(),
+            Some("c05cc8a508830a46daea4009a6c3bb46778a6be1388a277ccc9427e2b53f96f0")
+        );
+        assert_eq!(parse_msi_sha256_from_html("<li>no msi here</li>"), None);
     }
 }
