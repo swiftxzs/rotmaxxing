@@ -767,7 +767,7 @@ impl App {
                 self.block_on.store(self.settings.bool("blockTrackers"), Ordering::Relaxed);
                 self.auto_update.store(self.settings.bool("checkUpdates"), Ordering::Relaxed);
                 win::set_global_hotkeys(self.settings.bool("globalHotkeys"));
-                discord::set_enabled(self.settings.bool("discordRpc"));
+                discord::configure(self.settings.bool("discordRpc"), &self.settings.str("discordClientId"));
                 if self.settings.bool("discordRpc") {
                     discord::update_activity(if self.split_view { "split" } else { self.page });
                 }
@@ -1389,6 +1389,7 @@ impl App {
             win::set_tray_icon(self.hwnd, false);
         }
         win::set_global_hotkeys(false);
+        discord::shutdown();
         self.dl.sweep_temp_cookies();
         self.settings.save_if_dirty();
         self.usage.save_if_dirty();
@@ -1478,7 +1479,7 @@ fn main() {
             win::set_global_hotkeys(true);
         });
     }
-    discord::set_enabled(settings.bool("discordRpc"));
+    discord::configure(settings.bool("discordRpc"), &settings.str("discordClientId"));
 
     let mut app = App {
         hwnd,

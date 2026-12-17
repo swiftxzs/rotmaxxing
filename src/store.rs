@@ -32,6 +32,7 @@ pub fn defaults() -> Value {
         "minimizeToTray": false,
         "globalHotkeys": false,
         "discordRpc": false,
+        "discordClientId": "",
         "clipboardWatcher": false,
         "proxyServer": "",
         "quietStart": "",
