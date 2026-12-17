@@ -4,7 +4,6 @@
 //! in Rust with `egui`, and only the two websites run in WebView2 views
 //! sharing one browser process.
 
-mod discord;
 mod downloads;
 mod egui_gdi;
 mod http;
@@ -414,7 +413,6 @@ impl App {
             self.window.set_focus();
         }
         self.update_window_title();
-        discord::update_activity(next);
         self.gui.dirty = true;
     }
 
@@ -439,7 +437,6 @@ impl App {
         }
         self.layout();
         self.update_window_title();
-        discord::update_activity("split");
         self.gui.dirty = true;
     }
 
@@ -767,10 +764,6 @@ impl App {
                 self.block_on.store(self.settings.bool("blockTrackers"), Ordering::Relaxed);
                 self.auto_update.store(self.settings.bool("checkUpdates"), Ordering::Relaxed);
                 win::set_global_hotkeys(self.settings.bool("globalHotkeys"));
-                discord::configure(self.settings.bool("discordRpc"), &self.settings.str("discordClientId"));
-                if self.settings.bool("discordRpc") {
-                    discord::update_activity(if self.split_view { "split" } else { self.page });
-                }
                 let filters = self.settings.get("filters").clone();
                 if filters != before {
                     let js = format!("window.__rdSetFilters && window.__rdSetFilters({filters})");
@@ -1389,7 +1382,6 @@ impl App {
             win::set_tray_icon(self.hwnd, false);
         }
         win::set_global_hotkeys(false);
-        discord::shutdown();
         self.dl.sweep_temp_cookies();
         self.settings.save_if_dirty();
         self.usage.save_if_dirty();
@@ -1479,7 +1471,6 @@ fn main() {
             win::set_global_hotkeys(true);
         });
     }
-    discord::configure(settings.bool("discordRpc"), &settings.str("discordClientId"));
 
     let mut app = App {
         hwnd,

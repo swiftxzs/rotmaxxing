@@ -31,7 +31,6 @@ pub struct UiState {
     pub proxy_buf: String,
     pub quiet_start_buf: String,
     pub quiet_end_buf: String,
-    pub discord_id_buf: String,
     pub bufs_init: bool,
 }
 
@@ -148,7 +147,6 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>) -> 
         state.proxy_buf = snap.settings["proxyServer"].as_str().unwrap_or("").to_string();
         state.quiet_start_buf = snap.settings["quietStart"].as_str().unwrap_or("").to_string();
         state.quiet_end_buf = snap.settings["quietEnd"].as_str().unwrap_or("").to_string();
-        state.discord_id_buf = snap.settings["discordClientId"].as_str().unwrap_or("").to_string();
         state.bufs_init = true;
     }
 
@@ -765,34 +763,6 @@ fn draw_settings(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>
                         toggle_row(ui, "Clipboard link watcher", Some("Notify when you copy a TikTok or Instagram link"), snap.settings["clipboardWatcher"].as_bool().unwrap_or(false), |b| {
                             cmds.push(UiCmd::SetSetting(json!({ "clipboardWatcher": b })));
                         });
-                        card_sep(ui);
-                        let rpc_on = snap.settings["discordRpc"].as_bool().unwrap_or(false);
-                        let rpc_sub = if rpc_on {
-                            format!("Status: {}", crate::discord::status())
-                        } else {
-                            "Show active site on Discord".to_string()
-                        };
-                        toggle_row(ui, "Discord Rich Presence", Some(&rpc_sub), rpc_on, |b| {
-                            cmds.push(UiCmd::SetSetting(json!({ "discordRpc": b })));
-                        });
-                        if rpc_on {
-                            card_sep(ui);
-                            ui.horizontal(|ui| {
-                                setting_label(ui, "Discord Application ID", Some("Create an app at discord.com/developers/applications and paste its ID"));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let resp = ui.add(TextEdit::singleline(&mut state.discord_id_buf).desired_width(180.0).hint_text("123456789012345678"));
-                                    if resp.lost_focus() || resp.changed() {
-                                        let cleaned: String = state.discord_id_buf.chars().filter(|c| c.is_ascii_digit()).take(24).collect();
-                                        if cleaned != state.discord_id_buf {
-                                            state.discord_id_buf = cleaned.clone();
-                                        }
-                                        if resp.lost_focus() || cleaned.len() >= 17 {
-                                            cmds.push(UiCmd::SetSetting(json!({ "discordClientId": cleaned })));
-                                        }
-                                    }
-                                });
-                            });
-                        }
                     });
 
                     // ---- Memory & System ----
