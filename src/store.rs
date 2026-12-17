@@ -17,7 +17,8 @@ pub fn defaults() -> Value {
             "grayscale": false,
             "autoAdvance": false,
             "mutedKeywords": "",
-            "volumeCap": 100
+            "volumeCap": 100,
+            "lockPipSize": false
         },
         "blockTrackers": true,
         "pauseOnSwitch": true,

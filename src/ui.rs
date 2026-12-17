@@ -756,6 +756,10 @@ fn draw_settings(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>
                             cmds.push(UiCmd::SetSetting(json!({ "globalHotkeys": b })));
                         });
                         card_sep(ui);
+                        toggle_row(ui, "Lock PiP window size", Some("Keep the PiP window size fixed when skipping between portrait and landscape videos"), snap.settings["filters"]["lockPipSize"].as_bool().unwrap_or(false), |b| {
+                            cmds.push(UiCmd::SetSetting(json!({ "filters": { "lockPipSize": b } })));
+                        });
+                        card_sep(ui);
                         toggle_row(ui, "Clipboard link watcher", Some("Notify when you copy a TikTok or Instagram link"), snap.settings["clipboardWatcher"].as_bool().unwrap_or(false), |b| {
                             cmds.push(UiCmd::SetSetting(json!({ "clipboardWatcher": b })));
                         });

@@ -236,12 +236,15 @@
     const first = currentMedia();
     if (!first) return 'none';
     const MAX = 960;
-    const SPRING = 2 * Math.PI / 0.42, SETTLE = 560;
-    const spring = (ms) => { if (ms >= SETTLE) return 1; const t = ms / 1000; return 1 - (1 + SPRING * t) * Math.exp(-SPRING * t); };
+    const FADE_MS = 220;
+    const ease = (ms) => { const t = Math.max(0, Math.min(1, ms / FADE_MS)); return t * t * (3 - 2 * t); };
     const sizeFor = (w, h) => {
       if (!w || !h || !isFinite(w) || !isFinite(h)) return [W || 720, H || 1280];
-      const k = MAX / Math.max(w, h);
-      return [Math.max(2, Math.round(w * k / 2) * 2), Math.max(2, Math.round(h * k / 2) * 2)];
+      // Clamp extreme aspect ratios (9:16 to 16:10) so PiP never stretches too wide or skinny.
+      const ratio = Math.max(0.5625, Math.min(1.6, w / h));
+      const cw = ratio >= 1 ? MAX : Math.round(MAX * ratio);
+      const ch = ratio >= 1 ? Math.round(MAX / ratio) : MAX;
+      return [Math.max(2, Math.round(cw / 2) * 2), Math.max(2, Math.round(ch / 2) * 2)];
     };
     const images = new Map();
     const loadImage = (src) => {
@@ -279,9 +282,10 @@
     if (from && from.videoWidth) { prev.width = W; prev.height = H; prev.getContext('2d').drawImage(from, 0, 0, W, H); hasPrev = true; }
     const snapshot = () => { prev.width = W; prev.height = H; prev.getContext('2d').drawImage(canvas, 0, 0); hasPrev = true; };
 
-    let target = [W, H], morph = null, src = null, fadeFrom = hasPrev ? performance.now() : -1e9, settled = false;
+    let target = [W, H], src = null, fadeFrom = hasPrev ? performance.now() : -1e9, settled = false;
     let raf = 0, timer = 0, stopped = false;
     const cover = (w, h) => { const k = Math.max(W / w, H / h); return [(W - w * k) / 2, (H - h * k) / 2, w * k, h * k]; };
+    const contain = (w, h) => { const k = Math.min(W / w, H / h); return [(W - w * k) / 2, (H - h * k) / 2, w * k, h * k]; };
 
     const v = document.createElement('video');
     v.muted = true; v.playsInline = true; v.__rdMirror = true; v.dataset.rdMirror = '';
@@ -292,7 +296,7 @@
     const frame = () => {
       if (stopped) return;
       v.__rdLastFrame = performance.now();
-      try { drawFrame(); } catch (e) { if (morph) { morph = null; post({ t: 'pipsettled' }); } schedule(100); }
+      try { drawFrame(); } catch (e) { schedule(100); }
     };
     const drawFrame = () => {
       const now = performance.now();
@@ -315,45 +319,48 @@
         src = null;
       }
       if (el && el !== src) { if (src) { snapshot(); fadeFrom = now; } src = el; settled = false; }
-      if (src && ready(src)) {
+      const locked = !!getFilters().lockPipSize;
+      if (!locked && src && ready(src)) {
         const [dw, dh] = dims(src);
         if (dw > 0 && dh > 0) {
           const [tw, th] = sizeFor(dw, dh);
-          if (tw !== target[0] || th !== target[1]) {
-            if (!morph && performance.now() - fadeFrom > 50) { snapshot(); fadeFrom = now; }
-            target = [tw, th]; morph = { w: W, h: H, t: now }; settled = false;
-            post({ t: 'pipbusy' });
+          const curRatio = W / Math.max(1, H);
+          const newRatio = tw / Math.max(1, th);
+          // Only resize the PiP window when aspect ratio shifts meaningfully (>= 10%),
+          // and snap canvas size in one clean step so Chromium never blows up 3x mid-morph.
+          if (Math.abs(newRatio / curRatio - 1) >= 0.10 && (tw !== target[0] || th !== target[1])) {
+            if (performance.now() - fadeFrom > 50) { snapshot(); fadeFrom = now; }
+            target = [tw, th];
+            W = canvas.width = tw;
+            H = canvas.height = th;
+            ctx.imageSmoothingQuality = 'high';
+            settled = false;
+            post({ t: 'pipsettled' });
           }
         }
-      }
-      if (morph) {
-        const e = spring(now - morph.t);
-        const nw = Math.max(2, Math.round((morph.w + (target[0] - morph.w) * e) / 2) * 2);
-        const nh = Math.max(2, Math.round((morph.h + (target[1] - morph.h) * e) / 2) * 2);
-        if (isFinite(nw) && isFinite(nh) && (nw !== W || nh !== H)) { W = canvas.width = nw; H = canvas.height = nh; ctx.imageSmoothingQuality = 'high'; }
-        if (e >= 1) { morph = null; post({ t: 'pipsettled' }); }
       }
       if (v.paused && !window.__rdUserPaused && document.pictureInPictureElement === v) {
         v.__rdSyncingPlay = true;
         v.play().catch(() => {});
         setTimeout(() => { v.__rdSyncingPlay = false; }, 0);
       }
-      const fade = spring(now - fadeFrom);
-      const moving = !!morph || fade < 1;
+      const fade = ease(now - fadeFrom);
+      const moving = fade < 1;
       const srcReady = !!(src && ready(src));
       const live = srcReady && src.tagName === 'VIDEO' && !src.paused;
       const hasPrevFrame = hasPrev && prev.width > 0 && prev.height > 0;
+      const fit = locked ? contain : cover;
       if ((moving || live || !settled) && (srcReady || hasPrevFrame)) {
         ctx.globalAlpha = 1;
         ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
         if (hasPrevFrame && (fade < 1 || !srcReady)) {
-          try { ctx.drawImage(prev, ...cover(prev.width, prev.height)); } catch (e) {}
+          try { ctx.drawImage(prev, ...fit(prev.width, prev.height)); } catch (e) {}
         }
         if (srcReady) {
           const [dw, dh] = dims(src);
           if (dw > 0 && dh > 0) {
             ctx.globalAlpha = hasPrevFrame && fade < 1 ? fade : 1;
-            try { ctx.drawImage(src, ...cover(dw, dh)); } catch (e) {}
+            try { ctx.drawImage(src, ...fit(dw, dh)); } catch (e) {}
             ctx.globalAlpha = 1;
           }
         }

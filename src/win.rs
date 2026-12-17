@@ -523,7 +523,7 @@ pub fn pip_settled() {
     std::thread::spawn(move || {
         use windows::Win32::Foundation::RECT;
         use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER};
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::thread::sleep(std::time::Duration::from_millis(30));
         let stop = || PIP_FIT.load(Ordering::SeqCst) != run || PIP_BUSY.load(Ordering::SeqCst) || mouse_down();
         if stop() {
             return;
@@ -553,7 +553,7 @@ pub fn pip_settled() {
         if (k - 1.0).abs() < 0.04 && (to.0 - from.0).abs() < 4.0 && (to.1 - from.1).abs() < 4.0 {
             return;
         }
-        let omega = 2.0 * std::f64::consts::PI / 0.3;
+        let omega = 2.0 * std::f64::consts::PI / 0.16;
         let start = std::time::Instant::now();
         // Sync each spring step to DWM VSync (60/120/144 Hz) instead of Windows'
         // 15.6 ms default sleep timer, eliminating resize stutter.
@@ -566,7 +566,7 @@ pub fn pip_settled() {
                 return;
             }
             let t = start.elapsed().as_secs_f64();
-            let e = if t >= 0.4 { 1.0 } else { 1.0 - (1.0 + omega * t) * (-omega * t).exp() };
+            let e = if t >= 0.22 { 1.0 } else { 1.0 - (1.0 + omega * t) * (-omega * t).exp() };
             let lerp = |a: f64, b: f64| a + (b - a) * e;
             let (x, y, cw, ch) = (lerp(from.0, to.0), lerp(from.1, to.1), lerp(from.2, to.2), lerp(from.3, to.3));
             let (xi, yi, wi, hi) = (x.round() as i32, y.round() as i32, cw.round() as i32, ch.round() as i32);
