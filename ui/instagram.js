@@ -167,10 +167,20 @@
       post({ t: 'dl', url: '', images: [] });
     }
   }
-  function igScan() {
+  // Measuring media forces a page layout, so remember what was already handled:
+  // the button serving it, or a loaded image that needs none (avatars, icons).
+  // Page changes and the periodic full scan look at everything again.
+  let seen = new WeakMap(), seenPath = '';
+  const isLoaded = (m) => (m.tagName === 'IMG' ? m.complete && m.naturalWidth > 0 : m.readyState >= 1);
+  function igScan(full) {
     const isStory = IG_STORY.test(location.pathname);
+    if (full || seenPath !== location.pathname) { seen = new WeakMap(); seenPath = location.pathname; }
     for (const m of document.querySelectorAll('img, video')) {
+      const known = seen.get(m);
+      if (known && (known === 'none' || (known.isConnected && known.parentElement.contains(m)))) continue;
+      seen.delete(m);
       const r = box(m);
+      if (r.width > 0 && r.width < 240 && isLoaded(m)) seen.set(m, 'none');
       if (r.width < 240 || r.height < 200 || m.closest('a[href*="/p/"], a[href*="/reel/"], header, nav')) continue;
       if (!isStory) {
         if (!m.closest('article, [role="dialog"], main')) continue;
@@ -179,17 +189,19 @@
         continue;
       }
       const frame = frameOf(m);
-      if (frame.querySelector(':scope > .rm-dl') || frame.closest('.rm-dl-frame')?.querySelector('.rm-dl')) continue;
+      const old = frame.querySelector(':scope > .rm-dl') || frame.closest('.rm-dl-frame')?.querySelector('.rm-dl');
+      if (old) { seen.set(m, old); continue; }
       if (getComputedStyle(frame).position === 'static') frame.style.position = 'relative';
       frame.classList.add('rm-dl-frame');
       const b = makeButton('rm-dl-ig', () => igDownload(frame));
       if (isStory) { b.style.top = '58px'; b.style.right = '12px'; }
       frame.appendChild(b);
+      seen.set(m, b);
     }
     // Instagram Profile picture download button.
     if (!isStory) {
       const hdr = document.querySelector('main header');
-      if (hdr) {
+      if (hdr && (full || !hdr.querySelector('.rm-dl'))) {
         const av = [...hdr.querySelectorAll('img')].find((img) => {
           const r = box(img);
           return r.width >= 70 && r.height >= 70 && r.width <= 260 && Math.abs(r.width - r.height) < 12;

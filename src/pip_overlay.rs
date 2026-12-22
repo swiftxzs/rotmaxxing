@@ -123,6 +123,10 @@ fn pack_i32(a: i32, b: i32) -> u64 {
 }
 
 const TIMER_ID: usize = 1;
+/// Tick rate while the buttons are showing or animating.
+const ACTIVE_MS: u32 = 16;
+/// Tick rate while they are hidden and only the mouse can bring them back.
+const IDLE_MS: u32 = 100;
 const WM_SYNC: u32 = WM_APP + 1;
 
 /// Start the overlay thread once. `on_action` receives `"like"`, `"save"`,
@@ -305,7 +309,8 @@ impl Layout {
 
 struct OverlayState {
     visible: bool,
-    timer_on: bool,
+    /// Current timer interval, or 0 when stopped.
+    timer_ms: u32,
     alpha: f32,
     leave_ticks: u32,
     peek_ticks: u32,
@@ -321,7 +326,7 @@ struct OverlayState {
 
 static STATE: std::sync::Mutex<OverlayState> = std::sync::Mutex::new(OverlayState {
     visible: false,
-    timer_on: false,
+    timer_ms: 0,
     alpha: 0.0,
     leave_ticks: 0,
     peek_ticks: 0,
@@ -535,9 +540,9 @@ fn hide(hwnd: HWND, st: &mut OverlayState, kill_timer: bool) {
     VISIBLE.store(false, Ordering::Relaxed);
     SLIDER_OPEN.store(false, Ordering::Relaxed);
     LAST_POS.store(u64::MAX, Ordering::Relaxed);
-    if kill_timer && st.timer_on {
+    if kill_timer && st.timer_ms != 0 {
         unsafe { let _ = KillTimer(Some(hwnd), TIMER_ID); }
-        st.timer_on = false;
+        st.timer_ms = 0;
     }
     if kill_timer {
         ensure_mouse_hook(false);
@@ -555,38 +560,48 @@ fn hide(hwnd: HWND, st: &mut OverlayState, kill_timer: bool) {
     st.layout = None;
 }
 
+/// Fade and slider countdowns are counted in ticks, so only slow down once they finish.
+fn poll_ms(alpha: f32, slider_ticks: u32, dragging: bool) -> u32 {
+    if alpha > 0.0 || slider_ticks > 0 || dragging { ACTIVE_MS } else { IDLE_MS }
+}
+
 fn tick(hwnd: HWND, force: bool) {
     let flags = FLAGS.load(Ordering::SeqCst);
-    let pip_raw = crate::win::pip_hwnd();
     let Ok(mut st) = STATE.lock() else { return };
 
     if flags & FLAG_OPEN == 0 {
         hide(hwnd, &mut st, true);
         return;
     }
-    if !st.timer_on {
-        unsafe { SetTimer(Some(hwnd), TIMER_ID, 16, None); }
-        st.timer_on = true;
-    }
     ensure_mouse_hook(true);
+    update(hwnd, &mut st, flags, force);
+    let ms = poll_ms(st.alpha, st.slider_ticks.into(), st.dragging_vol);
+    if st.timer_ms != ms {
+        unsafe { SetTimer(Some(hwnd), TIMER_ID, ms, None); }
+        st.timer_ms = ms;
+    }
+}
+
+fn update(hwnd: HWND, st: &mut OverlayState, flags: u8, force: bool) {
+    let pip_raw = crate::win::pip_hwnd();
     if pip_raw == 0 {
-        hide(hwnd, &mut st, false);
+        hide(hwnd, st, false);
         return;
     }
     let pip_hwnd = HWND(pip_raw as _);
     unsafe {
         if !IsWindow(Some(pip_hwnd)).as_bool() || !IsWindowVisible(pip_hwnd).as_bool() || IsIconic(pip_hwnd).as_bool() {
-            hide(hwnd, &mut st, false);
+            hide(hwnd, st, false);
             return;
         }
     }
     let mut pip_rect = RECT::default();
     if unsafe { GetWindowRect(pip_hwnd, &mut pip_rect) }.is_err() {
-        hide(hwnd, &mut st, false);
+        hide(hwnd, st, false);
         return;
     }
     if pip_rect.right - pip_rect.left < 120 || pip_rect.bottom - pip_rect.top < 120 {
-        hide(hwnd, &mut st, false);
+        hide(hwnd, st, false);
         return;
     }
     let dpi = unsafe { GetDpiForWindow(pip_hwnd) };
@@ -609,7 +624,7 @@ fn tick(hwnd: HWND, force: bool) {
         }
     }
     let Some(layout) = Layout::for_pip(pip_rect, dpi, flags, show_slider) else {
-        hide(hwnd, &mut st, false);
+        hide(hwnd, st, false);
         return;
     };
     let in_overlay = pt.x >= layout.x && pt.x <= layout.x + layout.w && pt.y >= layout.y && pt.y <= layout.y + layout.h;
@@ -1032,6 +1047,14 @@ fn render(layout: &Layout, flags: u8, volume: u8, hover: Option<&'static str>, p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slows_down_only_when_fully_hidden() {
+        assert_eq!(poll_ms(0.0, 0, false), IDLE_MS);
+        assert_eq!(poll_ms(0.1, 0, false), ACTIVE_MS);
+        assert_eq!(poll_ms(0.0, 3, false), ACTIVE_MS);
+        assert_eq!(poll_ms(0.0, 0, true), ACTIVE_MS);
+    }
 
     #[test]
     fn layout_and_hit_test() {

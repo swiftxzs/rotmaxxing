@@ -192,7 +192,7 @@ color:#fff;border-radius:50%;transition:transform .15s,background .15s,opacity .
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
     else start();
-    setInterval(() => { if (!document.hidden && document.body && adapter.scanDownloads) adapter.scanDownloads(); }, 5000);
+    setInterval(() => { if (!document.hidden && document.body && adapter.scanDownloads) adapter.scanDownloads(true); }, 5000);
 
     window.__rdSetFilters = (f) => {
       filters = f || {};
