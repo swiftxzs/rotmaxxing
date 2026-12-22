@@ -40,7 +40,9 @@ pub struct EguiGdi {
     pointer_pos: Pos2,
     modifiers: Modifiers,
     textures: HashMap<TextureId, Texture>,
+    /// Painted rows only: `fb_top..fb_h` of the window.
     fb: Vec<u32>,
+    fb_top: usize,
     fb_w: usize,
     fb_h: usize,
     scale: f32,
@@ -67,6 +69,7 @@ impl EguiGdi {
             modifiers: Modifiers::default(),
             textures: HashMap::new(),
             fb: Vec::new(),
+            fb_top: 0,
             fb_w: width as usize,
             fb_h: height as usize,
             scale,
@@ -300,12 +303,9 @@ impl EguiGdi {
         let w = self.fb_w;
         let h = self.fb_h;
         let bg = 0xFF_0E_0E_10u32;
-        if self.fb.len() != w * h {
-            self.fb.resize(w * h, bg);
-        }
-        if min_y_px < h {
-            self.fb[min_y_px * w..h * w].fill(bg);
-        }
+        prepare_strip(&mut self.fb, w * (h - min_y_px), bg);
+        self.fb_top = min_y_px;
+        let top = min_y_px;
         let scale = self.scale;
 
         for prim in primitives {
@@ -332,9 +332,9 @@ impl EguiGdi {
                         let y1 = (q.y1.round() as i32).min(clip_max_y);
                         if x0 < x1 && y0 < y1 {
                             if q.untextured || tex.is_none() {
-                                fill_solid_rect(&mut self.fb, w, x0 as usize, y0 as usize, x1 as usize, y1 as usize, q.color);
+                                fill_solid_rect(&mut self.fb, w, x0 as usize, y0 as usize - top, x1 as usize, y1 as usize - top, q.color);
                             } else if let Some(t) = tex {
-                                fill_textured_rect(&mut self.fb, w, x0, y0, x1, y1, &q, t);
+                                fill_textured_rect(&mut self.fb, w, top, x0, y0, x1, y1, &q, t);
                             }
                         }
                         i += 6;
@@ -346,6 +346,7 @@ impl EguiGdi {
                 raster_tri(
                     &mut self.fb,
                     w,
+                    top,
                     verts[idxs[i] as usize],
                     verts[idxs[i + 1] as usize],
                     verts[idxs[i + 2] as usize],
@@ -362,7 +363,8 @@ impl EguiGdi {
     }
 
     fn blit(&self, hwnd: isize, min_y_px: usize) {
-        if self.fb.is_empty() || self.fb_w == 0 || min_y_px >= self.fb_h {
+        debug_assert_eq!(self.fb_top, min_y_px);
+        if self.fb.len() != self.fb_w * self.fb_h.saturating_sub(min_y_px) || self.fb.is_empty() {
             return;
         }
         let strip_h = self.fb_h - min_y_px;
@@ -384,7 +386,7 @@ impl EguiGdi {
                 },
                 ..Default::default()
             };
-            let ptr = self.fb.as_ptr().add(min_y_px * self.fb_w);
+            let ptr = self.fb.as_ptr();
             SetDIBitsToDevice(
                 hdc,
                 0,
@@ -402,6 +404,17 @@ impl EguiGdi {
             let _ = ReleaseDC(Some(hwnd), hdc);
         }
     }
+}
+
+/// Clears the framebuffer to `bg` at `len` pixels, giving memory back when it
+/// shrinks a lot (a full Settings page back to just the dock strip).
+fn prepare_strip(fb: &mut Vec<u32>, len: usize, bg: u32) {
+    if fb.capacity() < len || fb.capacity() / 2 > len {
+        *fb = Vec::new(); // free the old buffer before allocating the new one
+        fb.reserve_exact(len);
+    }
+    fb.clear();
+    fb.resize(len, bg);
 }
 
 struct AaQuad {
@@ -539,7 +552,8 @@ fn fill_solid_rect(fb: &mut [u32], stride: usize, x0: usize, y0: usize, x1: usiz
 }
 
 #[inline]
-fn fill_textured_rect(fb: &mut [u32], stride: usize, x0: i32, y0: i32, x1: i32, y1: i32, q: &AaQuad, tex: &Texture) {
+#[allow(clippy::too_many_arguments)]
+fn fill_textured_rect(fb: &mut [u32], stride: usize, top: usize, x0: i32, y0: i32, x1: i32, y1: i32, q: &AaQuad, tex: &Texture) {
     let qw = (q.x1 - q.x0).max(1e-4);
     let qh = (q.y1 - q.y0).max(1e-4);
     let du = (q.u1 - q.u0) / qw;
@@ -560,7 +574,7 @@ fn fill_textured_rect(fb: &mut [u32], stride: usize, x0: i32, y0: i32, x1: i32, 
         let v = (q.v0 + ((py as f32 + 0.5) - q.y0) * dv).clamp(0.0, 1.0);
         let ty = ((v * th) as usize).min(max_ty);
         let tex_row = ty * tex.w;
-        let fb_row = py as usize * stride;
+        let fb_row = (py as usize - top) * stride;
         let mut u = q.u0 + ((x0 as f32 + 0.5) - q.x0) * du;
         for px in x0..x1 {
             let tx = ((u.clamp(0.0, 1.0) * tw) as usize).min(max_tx);
@@ -599,6 +613,7 @@ fn fill_textured_rect(fb: &mut [u32], stride: usize, x0: i32, y0: i32, x1: i32, 
 fn raster_tri(
     fb: &mut [u32],
     w: usize,
+    top: usize,
     v0: egui::epaint::Vertex,
     v1: egui::epaint::Vertex,
     v2: egui::epaint::Vertex,
@@ -648,7 +663,7 @@ fn raster_tri(
     for py in min_y..=max_y {
         let mut w0 = w0_row;
         let mut w1 = w1_row;
-        let row = py as usize * w;
+        let row = (py as usize - top) * w;
         for px in min_x..=max_x {
             let w2 = 1.0 - w0 - w1;
             if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
@@ -845,5 +860,53 @@ pub fn set_clipboard(text: &str) {
             }
         }
         let _ = CloseClipboard();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn painted(top: usize) -> EguiGdi {
+        let mut g = EguiGdi::new(1.0, 320, 200);
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 200.0))), ..Default::default() };
+        let out = g.ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for i in 0..8 {
+                    let _ = ui.button(format!("Row {i}"));
+                }
+                ui.painter().circle_filled(Pos2::new(250.0, 150.0), 30.0, Color32::from_rgb(200, 40, 90));
+            });
+        });
+        g.apply_textures(&out.textures_delta);
+        let prims = g.ctx.tessellate(out.shapes, 1.0);
+        g.rasterize(&prims, top);
+        g
+    }
+
+    #[test]
+    fn dock_strip_matches_the_same_rows_of_a_full_paint() {
+        let full = painted(0);
+        assert_eq!(full.fb.len(), 320 * 200);
+        assert!(full.fb[320 * 120..].iter().any(|p| *p != full.fb[320 * 199]), "nothing drawn in the strip");
+        for top in [1, 97, 120, 199] {
+            let strip = painted(top);
+            assert_eq!(strip.fb.len(), 320 * (200 - top));
+            // Rounded edges may differ by a rounding step, because clipping starts their edge maths lower.
+            let max = strip.fb.iter().zip(&full.fb[320 * top..]).flat_map(|(a, b)| {
+                (0..3).map(move |c| ((a >> (c * 8)) & 0xFF).abs_diff((b >> (c * 8)) & 0xFF))
+            }).max().unwrap();
+            assert!(max <= 1, "strip from row {top} differs by {max}");
+        }
+        assert!(painted(200).fb.is_empty());
+    }
+
+    #[test]
+    fn framebuffer_shrinks_when_only_the_dock_is_painted() {
+        let mut fb = Vec::new();
+        prepare_strip(&mut fb, 2560 * 1440, 0);
+        prepare_strip(&mut fb, 2560 * 50, 7);
+        assert!(fb.capacity() < 2560 * 100);
+        assert!(fb.len() == 2560 * 50 && fb.iter().all(|p| *p == 7));
     }
 }

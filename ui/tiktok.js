@@ -293,6 +293,33 @@
     document.documentElement.appendChild(v);
     window.__rdMirrorVideo = v;
 
+    // Finding the current post walks the page and measures layout, so reuse the
+    // answer briefly. Kicks (skip, play, seek) look again straight away.
+    const MEDIA_MS = 200;
+    let media = null, mediaAt = -1e9;
+    const findMedia = (now) => {
+      const el = media && (media.video || media.photo);
+      const gone = el && (!el.isConnected || (media.video && el.readyState === 0));
+      if (!el || gone || now - mediaAt >= MEDIA_MS) { media = currentMedia(v); mediaAt = now; }
+      return media;
+    };
+    // Redraw only when the video shows a new frame. Chromium can stop reporting
+    // frames (e.g. while minimized), so after VFC_MS of silence draw every tick.
+    const VFC_MS = 100;
+    let vfcEl = null, vfcGen = 0, vfcAt = -1e9, fresh = false;
+    const watchFrames = (el) => {
+      if (el === vfcEl) return;
+      vfcEl = el; vfcAt = -1e9; fresh = false;
+      const gen = ++vfcGen;
+      if (!el || !el.requestVideoFrameCallback) return;
+      const onFrame = () => {
+        if (stopped || gen !== vfcGen) return;
+        vfcAt = performance.now(); fresh = true;
+        el.requestVideoFrameCallback(onFrame);
+      };
+      el.requestVideoFrameCallback(onFrame);
+    };
+
     const frame = () => {
       if (stopped) return;
       v.__rdLastFrame = performance.now();
@@ -300,7 +327,7 @@
     };
     const drawFrame = () => {
       const now = performance.now();
-      const m = currentMedia(v);
+      const m = findMedia(now);
       let el = null;
       if (m && m.video) {
         window.__rdPhotoPipMirror = m.video;
@@ -319,6 +346,7 @@
         src = null;
       }
       if (el && el !== src) { if (src) { snapshot(); fadeFrom = now; } src = el; settled = false; }
+      watchFrames(src && src.tagName === 'VIDEO' ? src : null);
       const locked = !!getFilters().lockPipSize;
       if (!locked && src && ready(src)) {
         const [dw, dh] = dims(src);
@@ -350,7 +378,9 @@
       const live = srcReady && src.tagName === 'VIDEO' && !src.paused;
       const hasPrevFrame = hasPrev && prev.width > 0 && prev.height > 0;
       const fit = locked ? contain : cover;
-      if ((moving || live || !settled) && (srcReady || hasPrevFrame)) {
+      const newFrame = srcReady && (fresh || (live && now - vfcAt > VFC_MS));
+      if ((moving || newFrame || !settled) && (srcReady || hasPrevFrame)) {
+        fresh = false;
         ctx.globalAlpha = 1;
         ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
         if (hasPrevFrame && (fade < 1 || !srcReady)) {
@@ -372,7 +402,7 @@
       if (!wait && !document.hidden) raf = requestAnimationFrame(frame);
       else timer = setTimeout(frame, wait || 16);
     };
-    v.__rdKick = () => { settled = false; cancelAnimationFrame(raf); clearTimeout(timer); frame(); };
+    v.__rdKick = () => { settled = false; mediaAt = -1e9; cancelAnimationFrame(raf); clearTimeout(timer); frame(); };
     frame();
     v.srcObject = canvas.captureStream(60);
 
@@ -397,6 +427,7 @@
     });
     const cleanup = () => {
       stopped = true;
+      watchFrames(null);
       cancelAnimationFrame(raf); clearTimeout(timer);
       if (v.srcObject) v.srcObject.getTracks().forEach((t) => t.stop());
       v.srcObject = null;

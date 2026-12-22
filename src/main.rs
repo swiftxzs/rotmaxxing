@@ -146,6 +146,7 @@ struct App {
     limit_reason: String,
     snooze_until: Instant,
     next_tick: Instant,
+    usage_saved: Instant,
     update: Option<update::Release>,
     auto_update: Arc<AtomicBool>,
     pip_tab: Option<&'static str>,
@@ -736,6 +737,7 @@ impl App {
                 self.history.clear();
                 self.usage.data["history"] = json!([]);
                 self.usage.touch();
+                self.usage.save_if_dirty();
                 self.toast("Watch history cleared");
             }
             UiCmd::ShowFile(id) => match self.dl.first_file(&id) {
@@ -820,6 +822,7 @@ impl App {
                             if let Some(u) = v.get("usage") {
                                 store::merge(&mut self.usage.data, u);
                                 self.usage.touch();
+                                self.usage.save_if_dirty();
                             }
                             self.ui_state.bufs_init = false;
                             self.toast("Backup imported");
@@ -1239,8 +1242,14 @@ impl App {
 
     fn tick(&mut self) {
         const TICK: u64 = 5;
+        const USAGE_SAVE: Duration = Duration::from_secs(60);
         self.next_tick = Instant::now() + Duration::from_secs(TICK);
         self.settings.save_if_dirty();
+        // Screen time and history change constantly; write them once a minute (and on exit).
+        if self.usage_saved.elapsed() >= USAGE_SAVE {
+            self.usage_saved = Instant::now();
+            self.usage.save_if_dirty();
+        }
         if self.dl_dirty {
             self.dl_dirty = false;
             self.dl_file.touch();
@@ -1276,7 +1285,6 @@ impl App {
             days.remove(&oldest);
         }
         self.usage.touch();
-        self.usage.save_if_dirty();
 
         let limit = self.settings.get("dailyLimitMinutes").as_u64().unwrap_or(0);
         let quiet = in_quiet_hours(&self.settings.str("quietStart"), &self.settings.str("quietEnd"), win::local_minutes());
@@ -1508,6 +1516,7 @@ fn main() {
         limit_reason: String::new(),
         snooze_until: Instant::now(),
         next_tick: Instant::now() + Duration::from_secs(5),
+        usage_saved: Instant::now(),
         update: None,
         auto_update: Arc::new(AtomicBool::new(true)),
         pip_tab: None,
