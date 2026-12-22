@@ -220,6 +220,12 @@ To build the per-user `.msi` installer (requires [WiX 5](https://wixtoolset.org/
 
 ---
 
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and checks.
+
+---
+
 ## License
 
 [MIT](LICENSE). Not affiliated with TikTok, ByteDance, Instagram, or Meta.
