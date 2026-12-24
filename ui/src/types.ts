@@ -123,7 +123,7 @@ declare global {
     __rdSetPipMuted?: (muted: boolean | null) => void;
     __rdPipMedia?: () => HTMLMediaElement | null;
     __rdBindPipButtons?: () => void;
-    __rdPipAction?: (kind: string) => 'ok' | 'none';
+    __rdPipAction?: (kind: PipActionKind | string) => 'ok' | 'none';
     __rdSetSpeed?: (rate: number) => void;
     __rdToggleClean?: () => void;
     __rdGrabFrame?: () => void;
@@ -158,6 +158,7 @@ declare global {
   interface XMLHttpRequest {
     __rdFeed?: boolean;
     __rdClean?: string | null;
+    __rdCleanJson?: unknown;
     __rdIgUrl?: string;
   }
 }

@@ -25,7 +25,7 @@ pub const INSTAGRAM: Platform = Platform {
     home: "https://www.instagram.com/",
     following: "https://www.instagram.com/?variant=following",
     cookie_url: "https://www.instagram.com/",
-    hosts: &["instagram.com"],
+    hosts: &["instagram.com", "instagr.am"],
 };
 
 pub const ALL: [&Platform; 2] = [&TIKTOK, &INSTAGRAM];
@@ -160,15 +160,34 @@ pub fn is_auth(url: &str) -> bool {
 }
 
 pub fn is_web(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 pub fn host_of(url: &str) -> Option<String> {
+    if url.chars().any(|c| c.is_control()) {
+        return None;
+    }
     let rest = url.split_once("://")?.1;
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    let auth = &rest[..end];
+    if auth.is_empty() {
+        return None;
+    }
+    let host_port = auth.rsplit('@').next()?;
+    let host = if let Some(inner) = host_port.strip_prefix('[') {
+        inner.split(']').next()?
+    } else {
+        host_port.split(':').next()?
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+fn has_userinfo_or_backslash_authority(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else { return true };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let auth = &rest[..end];
-    let host = auth.rsplit('@').next()?.split(':').next()?;
-    Some(host.to_ascii_lowercase())
+    auth.contains('@') || auth.contains('\\')
 }
 
 /// The sites' own image servers: the only places in-page picture downloads may
@@ -186,13 +205,18 @@ const MEDIA_HOSTS: &[&str] = &[
 ];
 
 pub fn is_media_url(url: &str) -> bool {
-    url.starts_with("https://") && host_of(url).is_some_and(|h| matches_any(&h, MEDIA_HOSTS))
+    url.starts_with("https://")
+        && is_web(url)
+        && !has_userinfo_or_backslash_authority(url)
+        && host_of(url).is_some_and(|h| matches_any(&h, MEDIA_HOSTS))
 }
 
 /// A post or video page on TikTok or Instagram, which yt-dlp can download.
 pub fn is_post_url(url: &str) -> bool {
     url.starts_with("https://")
-        && host_of(url).is_some_and(|h| matches_any(&h, &["tiktok.com", "instagram.com"]))
+        && is_web(url)
+        && !has_userinfo_or_backslash_authority(url)
+        && host_of(url).is_some_and(|h| matches_any(&h, &["tiktok.com", "instagram.com", "instagr.am"]))
         && ["/video/", "/photo/", "/story/", "/p/", "/reel/", "/reels/", "/tv/", "/stories/"]
             .iter()
             .any(|p| url.contains(p))
@@ -236,8 +260,13 @@ mod tests {
         assert!(!is_media_url("https://evil.example/tiktokcdn.com/a.jpg"));
         assert!(!is_media_url("https://tiktokcdn.com.evil.example/a.jpg"));
         assert!(!is_media_url("http://p16.tiktokcdn.com/a.jpg"));
+        assert!(!is_media_url("https://evil.com\\@p16.tiktokcdn.com/a.jpg"));
+        assert!(!is_media_url("https://user@p16.tiktokcdn.com/a.jpg"));
+        assert!(!is_media_url("https://p16.tiktokcdn.com/a.jpg\r\nX-Test: 1"));
         assert!(is_post_url("https://www.tiktok.com/@a/video/123"));
         assert!(is_post_url("https://www.instagram.com/nasa/p/DgqSvVqn29N/"));
+        assert!(is_post_url("https://instagr.am/p/DgqSvVqn29N/"));
+        assert!(!is_post_url("https://evil.com\\@www.tiktok.com/@a/video/123"));
         assert!(!is_post_url("https://www.tiktok.com/foryou"));
         assert!(!is_post_url("https://example.com/p/x"));
     }
@@ -245,6 +274,8 @@ mod tests {
     #[test]
     fn hosts() {
         assert_eq!(host_of("https://www.TikTok.com/@a?x=1").as_deref(), Some("www.tiktok.com"));
+        assert_eq!(host_of("https://evil.com\\@p16.tiktokcdn.com/a.jpg").as_deref(), Some("evil.com"));
+        assert!(INSTAGRAM.owns("https://instagr.am/p/abc/"));
         assert!(TIKTOK.owns("https://m.tiktok.com/x"));
         assert!(!TIKTOK.owns("https://tiktok.com.evil.io/"));
         assert!(should_block("https://analytics.tiktok.com/i18n/pixel"));

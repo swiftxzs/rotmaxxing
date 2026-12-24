@@ -94,7 +94,12 @@ pub fn parse_site_ipc(body: &str) -> Option<SiteMsg> {
             (u.len() <= 2048 && platforms::is_web(u)).then(|| SiteMsg::Url(u.to_string()))
         }
         "dl" => {
-            let url = msg["url"].as_str().unwrap_or("").to_string();
+            let raw_url = msg["url"].as_str().unwrap_or("");
+            let url = if raw_url.len() <= 2048 && platforms::is_web(raw_url) {
+                raw_url.to_string()
+            } else {
+                String::new()
+            };
             let images: Vec<String> = msg["images"]
                 .as_array()
                 .map(|a| {

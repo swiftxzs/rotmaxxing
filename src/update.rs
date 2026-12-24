@@ -56,11 +56,18 @@ pub fn maybe_run_finish_update() -> bool {
             }
         }
     }
-    let _ = Command::new("msiexec.exe")
+    let status = Command::new("msiexec.exe")
         .args(["/i", msi, "/passive", "/norestart"])
         .stdin(Stdio::null())
         .status();
-    let _ = Command::new(exe).stdin(Stdio::null()).spawn();
+    // Relaunch after a successful install (0 / 3010 reboot-required) or user cancel (1602).
+    let should_relaunch = match status.ok().and_then(|s| s.code()) {
+        Some(0 | 3010 | 1602) | None => true,
+        Some(_) => false,
+    };
+    if should_relaunch {
+        let _ = Command::new(exe).stdin(Stdio::null()).spawn();
+    }
     let _ = std::fs::remove_file(msi);
     true
 }
@@ -106,7 +113,9 @@ pub fn check() -> Result<Option<Release>, String> {
 fn parse_msi_sha256_from_html(html: &str) -> Option<String> {
     let idx = html.find(MSI)?;
     let tail = &html[idx..];
-    let end = tail.find("</li>").unwrap_or(tail.len().min(4096));
+    let end = tail
+        .find("</li>")
+        .unwrap_or_else(|| tail.floor_char_boundary(tail.len().min(4096)));
     let slice = &tail[..end];
     let s = slice.find("sha256:")?;
     let hex = slice.get(s + 7..s + 7 + 64)?;
@@ -296,5 +305,9 @@ mod tests {
             Some("c05cc8a508830a46daea4009a6c3bb46778a6be1388a277ccc9427e2b53f96f0")
         );
         assert_eq!(parse_msi_sha256_from_html("<li>no msi here</li>"), None);
+        // Must not panic when byte 4096 falls inside a multi-byte UTF-8 character and </li> is absent.
+        let mut multibyte = String::from("RotMaxxing-x64.msi");
+        multibyte.push_str(&"é".repeat(2500));
+        assert_eq!(parse_msi_sha256_from_html(&multibyte), None);
     }
 }

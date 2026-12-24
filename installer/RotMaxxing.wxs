@@ -3,7 +3,7 @@
 
   Installs for the current user only, so it needs no admin rights or UAC prompt:
   %LOCALAPPDATA%\Programs\RotMaxxing\RotMaxxing.exe, a Start menu shortcut,
-  an optional desktop shortcut, and an entry in Settings > Apps for uninstalling.
+  a desktop shortcut, and an entry in Settings > Apps for uninstalling.
   Installing a newer version replaces the old one. Uninstalling leaves your
   sign-ins and settings (%APPDATA%\RotMaxxing, %LOCALAPPDATA%\RotMaxxing) alone.
 -->

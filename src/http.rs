@@ -37,24 +37,55 @@ struct ParsedUrl {
 }
 
 fn parse_https_url(url: &str) -> Result<ParsedUrl, String> {
-    let rest = url
+    if url.chars().any(|c| c.is_control()) {
+        return Err("URL contains invalid control characters".into());
+    }
+    let no_frag = url.split('#').next().unwrap_or(url);
+    let rest = no_frag
         .strip_prefix("https://")
         .ok_or_else(|| "Only HTTPS URLs are allowed".to_string())?;
-    let (auth, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
+    let (auth, path) = match rest.find(['/', '\\', '?']) {
+        Some(i) if rest.as_bytes()[i] == b'\\' => {
+            return Err("Invalid backslash in URL authority".into());
+        }
+        Some(i) if rest.as_bytes()[i] == b'?' => (&rest[..i], format!("/{}", &rest[i..])),
+        Some(i) => (&rest[..i], rest[i..].to_string()),
+        None => (rest, "/".to_string()),
     };
-    let (host, port) = match auth.rsplit_once(':') {
-        Some((h, p)) if !h.contains(']') => (
-            h.to_string(),
-            p.parse::<u16>().map_err(|_| "Invalid URL port".to_string())?,
-        ),
-        _ => (auth.to_string(), 443),
+    if auth.contains('@') {
+        return Err("URLs with embedded credentials are not allowed".into());
+    }
+    let (host, port) = if let Some(after_open) = auth.strip_prefix('[') {
+        let (ipv6, tail) = after_open
+            .split_once(']')
+            .ok_or_else(|| "Invalid IPv6 URL host".to_string())?;
+        let port = if tail.is_empty() {
+            443
+        } else if let Some(p) = tail.strip_prefix(':') {
+            p.parse::<u16>().map_err(|_| "Invalid URL port".to_string())?
+        } else {
+            return Err("Invalid IPv6 URL authority".into());
+        };
+        (ipv6.to_string(), port)
+    } else {
+        match auth.rsplit_once(':') {
+            Some((h, p)) => (
+                h.to_string(),
+                p.parse::<u16>().map_err(|_| "Invalid URL port".to_string())?,
+            ),
+            None => (auth.to_string(), 443),
+        }
     };
     if host.is_empty() {
         return Err("Missing URL host".into());
     }
-    Ok(ParsedUrl { host, port, path: path.to_string() })
+    Ok(ParsedUrl { host, port, path })
+}
+
+fn is_safe_header(k: &str, v: &str) -> bool {
+    !k.is_empty()
+        && !k.chars().any(|c| c.is_control() || c == ':')
+        && !v.chars().any(|c| c.is_control())
 }
 
 fn open_request(
@@ -106,6 +137,9 @@ fn open_request(
         let _ = WinHttpSetOption(Some(req.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&policy));
 
         for (k, v) in extra_headers {
+            if !is_safe_header(k, v) {
+                return Err("Invalid HTTP header".into());
+            }
             let hdr: Vec<u16> = format!("{k}: {v}\r\n").encode_utf16().collect();
             let _ = WinHttpAddRequestHeaders(
                 req.0,
@@ -237,10 +271,20 @@ mod tests {
 
     #[test]
     fn url_parsing() {
-        let u = parse_https_url("https://api.github.com/repos/swiftxzs/rotmaxxing/releases/latest").unwrap();
+        let u = parse_https_url("https://api.github.com/repos/swiftxzs/rotmaxxing/releases/latest#top").unwrap();
         assert_eq!(u.host, "api.github.com");
         assert_eq!(u.port, 443);
         assert_eq!(u.path, "/repos/swiftxzs/rotmaxxing/releases/latest");
+        let q = parse_https_url("https://example.com?a=1#frag").unwrap();
+        assert_eq!(q.host, "example.com");
+        assert_eq!(q.path, "/?a=1");
+        let v6 = parse_https_url("https://[::1]:8443/path").unwrap();
+        assert_eq!(v6.host, "::1");
+        assert_eq!(v6.port, 8443);
+        assert_eq!(v6.path, "/path");
         assert!(parse_https_url("http://example.com/a").is_err());
+        assert!(parse_https_url("https://evil.com\\@ok.com/a").is_err());
+        assert!(parse_https_url("https://user@example.com/a").is_err());
+        assert!(!is_safe_header("Referer", "https://a.com\r\nX-Injected: 1"));
     }
 }

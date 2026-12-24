@@ -25,20 +25,22 @@ export const SPONSORED: ReadonlySet<string> = new Set([
 ]);
 
 const SUGGESTED: readonly string[] = [
-  'Suggested for you', 'Suggested posts', 'Suggested reels', 'Suggested for You',
+  'suggested for you', 'suggested posts', 'suggested reels',
 ];
 
 const ICON =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" ' +
   'stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>';
 
-let filters: Filters = window.__RD_DEFAULT_FILTERS ?? {};
+let filters: Filters = { ...(window.__RD_DEFAULT_FILTERS ?? {}) };
 try {
-  const raw = localStorage.getItem(STORE_KEY);
+  // Remove legacy localStorage key so host settings / backups are never clobbered across restarts.
+  localStorage.removeItem(STORE_KEY);
+  const raw = sessionStorage.getItem(STORE_KEY);
   if (raw) {
     const parsed: unknown = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      filters = parsed as Filters;
+      filters = { ...filters, ...(parsed as Filters) };
     }
   }
 } catch {
@@ -137,6 +139,8 @@ export function shortTexts(root: Node, maxLen: number, fn: (node: Text, text: st
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const textNode = n as Text;
+    const tag = textNode.parentElement?.tagName;
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') continue;
     const t = (textNode.nodeValue || '').trim();
     if (t && t.length <= maxLen) fn(textNode, t);
   }
@@ -224,10 +228,10 @@ export function registerAdapter(adapter: SiteAdapter): void {
 
   function scanRoot(root: Node): void {
     const kw = mutedWords();
-    shortTexts(root, kw.length ? 200 : 30, (node, text) => {
+    shortTexts(root, kw.length ? 2000 : 40, (node, text) => {
       if (filters.hideSponsored && SPONSORED.has(text)) {
         hideEl(adapter.feedItem(node.parentElement));
-      } else if (filters.hideSuggested && adapter.id === 'instagram' && SUGGESTED.includes(text)) {
+      } else if (filters.hideSuggested && adapter.id === 'instagram' && SUGGESTED.includes(text.toLowerCase())) {
         hideEl(node.parentElement ? node.parentElement.closest('article') : null);
       } else if (kw.length) {
         const low = text.toLowerCase();
@@ -278,6 +282,13 @@ export function registerAdapter(adapter: SiteAdapter): void {
       let added = false;
       const scan = needsScan();
       for (const r of records) {
+        if (r.type === 'characterData') {
+          if (scan && r.target.parentElement) {
+            added = true;
+            queue.add(r.target.parentElement);
+          }
+          continue;
+        }
         for (const n of r.addedNodes) {
           if (n instanceof Element) {
             added = true;
@@ -289,7 +300,7 @@ export function registerAdapter(adapter: SiteAdapter): void {
         }
       }
       if (added) schedule();
-    }).observe(document.documentElement, { childList: true, subtree: true });
+    }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
     if (adapter.onStart) adapter.onStart();
   }
   if (document.readyState === 'loading') {
@@ -304,12 +315,13 @@ export function registerAdapter(adapter: SiteAdapter): void {
   window.__rdSetFilters = (f) => {
     filters = f || {};
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(filters));
+      sessionStorage.setItem(STORE_KEY, JSON.stringify(filters));
     } catch {
       /* ignore storage errors */
     }
     document.querySelectorAll(`[${HIDDEN_ATTR}]`).forEach((el) => el.removeAttribute(HIDDEN_ATTR));
     applyCss();
+    document.querySelectorAll('video, audio').forEach(applyVideoPrefs);
     fullScan = true;
     flush();
   };
@@ -325,10 +337,19 @@ export function registerAdapter(adapter: SiteAdapter): void {
         if (gen !== followGen) return;
         const current = getPipVideo();
         if (!current || current.__rdMirror || current !== orig) return;
-        const v = [...document.querySelectorAll<HTMLVideoElement>('video')]
-          .filter((x) => !x.__rdMirror && x.readyState > 0)
-          .sort((a, b) => onScreen(b) - onScreen(a))[0];
-        if (!v || v === current || onScreen(v) < onScreen(current)) return;
+        const cands = [...document.querySelectorAll<HTMLVideoElement>('video')].filter(
+          (x) => !x.__rdMirror && x.readyState > 0,
+        );
+        const curArea = onScreen(current);
+        const v = cands.sort((a, b) => {
+          const diff = onScreen(b) - onScreen(a);
+          if (diff !== 0) return diff;
+          return Number(!b.paused) - Number(!a.paused);
+        })[0];
+        if (!v || v === current) return;
+        const vArea = onScreen(v);
+        if (vArea === 0 && v.paused) return;
+        if (vArea < curArea) return;
         v.disablePictureInPicture = false;
         v.removeAttribute('disablepictureinpicture');
         v.play().catch(() => {});
@@ -365,6 +386,25 @@ export function registerAdapter(adapter: SiteAdapter): void {
   const pipMedia = (): HTMLMediaElement | null => window.__rdPhotoPipMirror || postSound() || pipPaused;
   window.__rdPipMedia = pipMedia;
 
+  function syncMirrorMuted(mv: HTMLVideoElement | null, muted: boolean): void {
+    if (!mv || mv.muted === muted) return;
+    mv.__rdSyncing = true;
+    mv.muted = muted;
+    window.setTimeout(() => {
+      mv.__rdSyncing = false;
+    }, 0);
+  }
+
+  function syncSiteMutePref(muted: boolean): void {
+    if (adapter.id !== 'instagram') return;
+    try {
+      if (muted) sessionStorage.setItem('rotmaxxing.igMuted', '1');
+      else sessionStorage.removeItem('rotmaxxing.igMuted');
+    } catch {
+      /* ignore */
+    }
+  }
+
   function syncPipPosition(): void {
     if (!mirrorOpen() || !navigator.mediaSession) return;
     const m = pipMedia();
@@ -380,9 +420,8 @@ export function registerAdapter(adapter: SiteAdapter): void {
       }
       if (pipMuted != null && m.muted !== pipMuted) {
         m.muted = pipMuted;
-      } else if (pipMuted == null && mv.muted !== m.muted) {
-        mv.__rdSyncing = true;
-        mv.muted = m.muted;
+      } else if (pipMuted == null) {
+        syncMirrorMuted(mv, m.muted);
       }
     }
     try {
@@ -397,6 +436,43 @@ export function registerAdapter(adapter: SiteAdapter): void {
     } catch {
       /* ignore MediaSession errors */
     }
+  }
+
+  function pausePipMedia(): 'ok' | 'none' {
+    window.__rdUserPaused = true;
+    const m = pipMedia() || activePipMedia();
+    if (!m) return 'none';
+    m.pause();
+    pipPaused = m;
+    const mv = getMirror();
+    if (mv) {
+      mv.__rdSyncingPlay = true;
+      mv.pause();
+      window.setTimeout(() => {
+        mv.__rdSyncingPlay = false;
+      }, 0);
+    }
+    syncPipPosition();
+    return 'ok';
+  }
+
+  function playPipMedia(): 'ok' | 'none' {
+    window.__rdUserPaused = false;
+    const v = window.__rdPhotoPipMirror;
+    const m = (v && v.paused ? v : null) || pipPaused || pipMedia() || activePipMedia();
+    if (!m) return 'none';
+    m.play().catch(() => {});
+    const mv = getMirror();
+    if (mv) {
+      mv.__rdSyncingPlay = true;
+      mv.play().catch(() => {});
+      window.setTimeout(() => {
+        mv.__rdSyncingPlay = false;
+      }, 0);
+    }
+    pipPaused = null;
+    syncPipPosition();
+    return 'ok';
   }
 
   function skipFromPip(dir: number): void {
@@ -427,25 +503,10 @@ export function registerAdapter(adapter: SiteAdapter): void {
       setHandler('previoustrack', () => skipFromPip(-1));
       if (mirrorOpen()) {
         setHandler('pause', () => {
-          window.__rdUserPaused = true;
-          const m = pipMedia();
-          if (m) {
-            m.pause();
-            pipPaused = m;
-          }
-          const mv = getMirror();
-          if (mv) mv.pause();
-          syncPipPosition();
+          pausePipMedia();
         });
         setHandler('play', () => {
-          window.__rdUserPaused = false;
-          const v = window.__rdPhotoPipMirror;
-          const m = (v && v.paused ? v : null) || pipPaused || pipMedia();
-          if (m) m.play().catch(() => {});
-          const mv = getMirror();
-          if (mv) mv.play().catch(() => {});
-          pipPaused = null;
-          syncPipPosition();
+          playPipMedia();
         });
         setHandler('seekto', (d) => {
           const m = pipMedia();
@@ -480,13 +541,14 @@ export function registerAdapter(adapter: SiteAdapter): void {
   }
   document.addEventListener(
     'leavepictureinpicture',
-    (e) => {
-      if (!(e.target instanceof HTMLVideoElement) || !e.target.__rdMirror || !setHandler) return;
-      pipPaused = null;
-      pipMuted = null;
+    () => {
       window.setTimeout(() => {
         if (document.pictureInPictureElement) return;
-        for (const a of ['play', 'pause', 'seekto'] as const) {
+        pipPaused = null;
+        pipMuted = null;
+        window.__rdUserPaused = false;
+        if (!setHandler) return;
+        for (const a of PIP_ACTIONS) {
           try {
             setHandler(a, null);
           } catch {
@@ -578,12 +640,9 @@ export function registerAdapter(adapter: SiteAdapter): void {
       const m = activePipMedia();
       if (!m) return 'none';
       m.muted = !m.muted;
+      syncSiteMutePref(m.muted);
       if (window.__rdSetPipMuted) window.__rdSetPipMuted(m.muted);
-      const mv = getMirror();
-      if (mv) {
-        mv.__rdSyncing = true;
-        mv.muted = m.muted;
-      }
+      syncMirrorMuted(getMirror(), m.muted);
       pushPipState(true);
       return 'ok';
     }
@@ -595,12 +654,9 @@ export function registerAdapter(adapter: SiteAdapter): void {
       const vol = Math.min(cap, pct / 100);
       m.muted = pct === 0;
       m.volume = vol;
+      syncSiteMutePref(m.muted);
       if (window.__rdSetPipMuted) window.__rdSetPipMuted(m.muted);
-      const mv = getMirror();
-      if (mv) {
-        mv.__rdSyncing = true;
-        mv.muted = m.muted;
-      }
+      syncMirrorMuted(getMirror(), m.muted);
       try {
         localStorage.setItem('rotmaxxing.vol', String(vol));
       } catch {
@@ -615,12 +671,9 @@ export function registerAdapter(adapter: SiteAdapter): void {
       const cap = Math.max(0, Math.min(100, Number(filters.volumeCap ?? 100))) / 100;
       m.muted = false;
       m.volume = Math.max(0, Math.min(cap, +(m.volume + (kind === 'vol_up' ? 0.05 : -0.05)).toFixed(2)));
+      syncSiteMutePref(false);
       if (window.__rdSetPipMuted) window.__rdSetPipMuted(false);
-      const mv = getMirror();
-      if (mv) {
-        mv.__rdSyncing = true;
-        mv.muted = false;
-      }
+      syncMirrorMuted(getMirror(), false);
       try {
         localStorage.setItem('rotmaxxing.vol', String(m.volume));
       } catch {
@@ -630,13 +683,9 @@ export function registerAdapter(adapter: SiteAdapter): void {
       return 'ok';
     }
     if (kind === 'playpause') {
-      const m =
-        pipMedia() ||
-        [...document.querySelectorAll<HTMLVideoElement>('video')].find((v) => !v.__rdMirror && v.readyState > 0);
+      const m = pipMedia() || activePipMedia();
       if (!m) return 'none';
-      if (m.paused) m.play().catch(() => {});
-      else m.pause();
-      return 'ok';
+      return m.paused ? playPipMedia() : pausePipMedia();
     }
     if (kind !== 'like' && kind !== 'save') return 'none';
     const actionKind: ActionKind = kind;
@@ -665,7 +714,8 @@ export function registerAdapter(adapter: SiteAdapter): void {
   function videoEnded(v: HTMLVideoElement): void {
     if (!filters.autoAdvance || !watched(v) || Date.now() - lastAuto < 2500) return;
     lastAuto = Date.now();
-    skip(1);
+    if (document.pictureInPictureElement) skipFromPip(1);
+    else skip(1);
   }
   document.addEventListener(
     'seeking',
@@ -727,7 +777,15 @@ export function registerAdapter(adapter: SiteAdapter): void {
       }
     };
     const watch = (): void => {
-      const mo = new MutationObserver(() => window.setTimeout(sendColour, 50));
+      let colorTimer = 0;
+      const scheduleColour = (): void => {
+        if (colorTimer) return;
+        colorTimer = window.setTimeout(() => {
+          colorTimer = 0;
+          sendColour();
+        }, 80);
+      };
+      const mo = new MutationObserver(scheduleColour);
       for (const e of [document.documentElement, document.body]) {
         if (e) mo.observe(e, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
       }
@@ -750,11 +808,13 @@ export function registerAdapter(adapter: SiteAdapter): void {
   let boostTimer = 0;
 
   const applyVideoPrefs = (v: EventTarget | null): void => {
-    if (!(v instanceof HTMLVideoElement) || v.__rdMirror) return;
-    try {
-      v.disableRemotePlayback = true;
-    } catch {
-      /* ignore */
+    if (!(v instanceof HTMLMediaElement) || v.__rdMirror) return;
+    if (v instanceof HTMLVideoElement) {
+      try {
+        v.disableRemotePlayback = true;
+      } catch {
+        /* ignore */
+      }
     }
     const rate = boostActive ? 2.0 : playSpeed;
     if (Math.abs(v.playbackRate - rate) > 0.01) {
@@ -768,11 +828,14 @@ export function registerAdapter(adapter: SiteAdapter): void {
     let saved: number | null = null;
     try {
       const s = localStorage.getItem('rotmaxxing.vol');
-      if (s != null) saved = parseFloat(s);
+      if (s != null) {
+        const parsed = parseFloat(s);
+        if (isFinite(parsed)) saved = Math.max(0, Math.min(1, parsed));
+      }
     } catch {
       /* ignore */
     }
-    const targetVol = Math.min(cap, saved != null && isFinite(saved) ? saved : v.volume);
+    const targetVol = Math.min(cap, saved != null ? saved : v.volume);
     if (Math.abs(v.volume - targetVol) > 0.02) {
       try {
         v.volume = targetVol;
@@ -784,7 +847,7 @@ export function registerAdapter(adapter: SiteAdapter): void {
 
   window.__rdSetSpeed = (rate) => {
     playSpeed = Math.max(0.5, Math.min(3.0, Number(rate) || 1.0));
-    document.querySelectorAll('video').forEach(applyVideoPrefs);
+    document.querySelectorAll('video, audio').forEach(applyVideoPrefs);
   };
   window.__rdToggleClean = () => {
     const on = document.documentElement.toggleAttribute('data-rd-clean');
@@ -792,8 +855,9 @@ export function registerAdapter(adapter: SiteAdapter): void {
   };
   window.__rdGrabFrame = () => {
     const p = getPipVideo();
+    const fromPip = p && p.__rdMirror ? window.__rdPhotoPipMirror || (p.videoWidth > 0 ? p : null) : p;
     const v =
-      (p && p.__rdMirror ? window.__rdPhotoPipMirror : p) ||
+      fromPip ||
       [...document.querySelectorAll<HTMLVideoElement>('video')]
         .filter((x) => !x.__rdMirror && x.videoWidth > 0)
         .sort((a, b) => onScreen(b) - onScreen(a))[0];
@@ -826,7 +890,7 @@ export function registerAdapter(adapter: SiteAdapter): void {
     'volumechange',
     (e) => {
       const v = e.target;
-      if (!(v instanceof HTMLVideoElement) || v.__rdMirror) return;
+      if (!(v instanceof HTMLMediaElement) || v.__rdMirror) return;
       const cap = Math.max(0, Math.min(100, Number(filters.volumeCap ?? 100))) / 100;
       if (v.volume > cap) {
         v.volume = cap;
@@ -845,13 +909,22 @@ export function registerAdapter(adapter: SiteAdapter): void {
   const isTyping = (el: EventTarget | null): boolean =>
     el instanceof HTMLElement && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
 
+  const cancelBoost = (): void => {
+    window.clearTimeout(boostTimer);
+    boostTimer = 0;
+    if (boostActive) {
+      boostActive = false;
+      document.querySelectorAll('video, audio').forEach(applyVideoPrefs);
+    }
+  };
+
   addEventListener(
     'keydown',
     (e) => {
-      if (e.code === 'Space' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey && !isTyping(e.target)) {
+      if (e.code === 'Space' && !e.repeat && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && !isTyping(e.target)) {
         boostTimer = window.setTimeout(() => {
           boostActive = true;
-          document.querySelectorAll('video').forEach(applyVideoPrefs);
+          document.querySelectorAll('video, audio').forEach(applyVideoPrefs);
         }, 260);
       }
     },
@@ -862,16 +935,21 @@ export function registerAdapter(adapter: SiteAdapter): void {
     (e) => {
       if (e.code === 'Space') {
         window.clearTimeout(boostTimer);
+        boostTimer = 0;
         if (boostActive) {
           boostActive = false;
           e.preventDefault();
           e.stopImmediatePropagation();
-          document.querySelectorAll('video').forEach(applyVideoPrefs);
+          document.querySelectorAll('video, audio').forEach(applyVideoPrefs);
         }
       }
     },
     true,
   );
+  addEventListener('blur', cancelBoost);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) cancelBoost();
+  });
 
   // ---- In-page navigation & shortcuts ---------------------------------------
   let lastUrl = '';
@@ -901,6 +979,10 @@ export function registerAdapter(adapter: SiteAdapter): void {
     'Ctrl+,': 'settings',
     'Ctrl+L': 'address',
     'Ctrl+D': 'download',
+    'Ctrl+R': 'reload',
+    'F5': 'reload',
+    'Alt+ArrowLeft': 'back',
+    'Alt+ArrowRight': 'forward',
     'Ctrl+Shift+P': 'pip',
     'F11': 'fullscreen',
     'Ctrl+Shift+T': 'topmost',
@@ -912,15 +994,23 @@ export function registerAdapter(adapter: SiteAdapter): void {
 
   async function pip(): Promise<void> {
     if (document.pictureInPictureElement) {
-      await document.exitPictureInPicture();
+      try {
+        await document.exitPictureInPicture();
+      } catch {
+        /* ignore */
+      }
       return;
     }
     if (adapter.id === 'tiktok' && window.__rdPhotoPip) {
-      const r = await window.__rdPhotoPip();
-      if (r !== 'none') return;
+      try {
+        const r = await window.__rdPhotoPip();
+        if (r !== 'none') return;
+      } catch {
+        /* fall back to standard video PiP */
+      }
     }
     const v = [...document.querySelectorAll<HTMLVideoElement>('video')]
-      .filter((x) => x.readyState > 0)
+      .filter((x) => !x.__rdMirror && x.readyState > 0)
       .sort((a, b) => onScreen(b) - onScreen(a))[0];
     if (!v) return;
     v.disablePictureInPicture = false;

@@ -12,7 +12,7 @@ use egui::{
 };
 use tao::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use tao::keyboard::Key as TaoKey;
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::Graphics::Gdi::{
     GetDC, ReleaseDC, SetDIBitsToDevice, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
 };
@@ -20,9 +20,6 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::UI::WindowsAndMessaging::{
-    LoadCursorW, SetCursor, IDC_ARROW, IDC_HAND, IDC_IBEAM,
-};
 
 const CF_UNICODETEXT: u32 = 13;
 
@@ -48,6 +45,7 @@ pub struct EguiGdi {
     scale: f32,
     pub dirty: bool,
     pub repaint_at: Option<Instant>,
+    last_cursor: CursorIcon,
 }
 
 impl EguiGdi {
@@ -56,11 +54,13 @@ impl EguiGdi {
         load_system_fonts(&ctx);
         configure_style(&ctx);
         let scale = scale.max(1.0) as f32;
-        let mut raw = RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(
-            Pos2::ZERO,
-            Vec2::new(width as f32 / scale, height as f32 / scale),
-        ));
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(width as f32 / scale, height as f32 / scale),
+            )),
+            ..Default::default()
+        };
         Self {
             ctx,
             start: Instant::now(),
@@ -75,6 +75,7 @@ impl EguiGdi {
             scale,
             dirty: true,
             repaint_at: None,
+            last_cursor: CursorIcon::Default,
         }
     }
 
@@ -119,6 +120,7 @@ impl EguiGdi {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                self.sync_modifiers();
                 let d = match delta {
                     MouseScrollDelta::LineDelta(x, y) => Vec2::new(*x * 48.0, *y * 48.0),
                     MouseScrollDelta::PixelDelta(p) => Vec2::new(p.x as f32 / self.scale, p.y as f32 / self.scale),
@@ -147,28 +149,29 @@ impl EguiGdi {
                 self.sync_modifiers();
                 let pressed = event.state == ElementState::Pressed;
                 if pressed {
-                    if self.modifiers.ctrl {
-                        if let TaoKey::Character(s) = &event.logical_key {
-                            match s.to_ascii_lowercase().as_str() {
-                                "c" | "\u{03}" => {
-                                    self.raw.events.push(EguiEvent::Copy);
-                                    self.dirty = true;
-                                    return true;
-                                }
-                                "x" | "\u{18}" => {
-                                    self.raw.events.push(EguiEvent::Cut);
-                                    self.dirty = true;
-                                    return true;
-                                }
-                                "v" | "\u{16}" => {
-                                    if let Some(txt) = get_clipboard() {
-                                        self.raw.events.push(EguiEvent::Paste(txt));
-                                    }
-                                    self.dirty = true;
-                                    return true;
-                                }
-                                _ => {}
+                    if self.modifiers.ctrl
+                        && !self.modifiers.alt
+                        && let TaoKey::Character(s) = &event.logical_key
+                    {
+                        match s.to_ascii_lowercase().as_str() {
+                            "c" | "\u{03}" => {
+                                self.raw.events.push(EguiEvent::Copy);
+                                self.dirty = true;
+                                return true;
                             }
+                            "x" | "\u{18}" => {
+                                self.raw.events.push(EguiEvent::Cut);
+                                self.dirty = true;
+                                return true;
+                            }
+                            "v" | "\u{16}" => {
+                                if let Some(txt) = get_clipboard() {
+                                    self.raw.events.push(EguiEvent::Paste(txt));
+                                }
+                                self.dirty = true;
+                                return true;
+                            }
+                            _ => {}
                         }
                     }
                     if let Some(key) = map_key(&event.logical_key) {
@@ -181,13 +184,14 @@ impl EguiGdi {
                         });
                         handled = true;
                     }
-                    if !self.modifiers.ctrl && !self.modifiers.alt {
-                        if let Some(txt) = event.text {
-                            let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
-                            if !clean.is_empty() {
-                                self.raw.events.push(EguiEvent::Text(clean));
-                                handled = true;
-                            }
+                    // Allow normal typing (!ctrl && !alt) as well as AltGr (ctrl && alt on Windows).
+                    if !(self.modifiers.ctrl ^ self.modifiers.alt)
+                        && let Some(txt) = event.text
+                    {
+                        let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
+                        if !clean.is_empty() {
+                            self.raw.events.push(EguiEvent::Text(clean));
+                            handled = true;
                         }
                     }
                 } else if let Some(key) = map_key(&event.logical_key) {
@@ -227,10 +231,16 @@ impl EguiGdi {
 
     /// Runs `egui` and paints to `hwnd`. When `min_y_logical > 0.0` (e.g., a
     /// site WebView2 covers the top of the window), only rows from `min_y` down
-    /// are rasterized and blitted.
-    pub fn run_and_paint(&mut self, hwnd: isize, min_y_logical: f32, run_ui: impl FnMut(&egui::Context)) {
+    /// are rasterized and blitted. Returns a new `tao::window::CursorIcon` only
+    /// when the cursor changed.
+    pub fn run_and_paint(
+        &mut self,
+        hwnd: isize,
+        min_y_logical: f32,
+        run_ui: impl FnMut(&egui::Context),
+    ) -> Option<tao::window::CursorIcon> {
         if self.fb_w == 0 || self.fb_h == 0 {
-            return;
+            return None;
         }
         let mut input = self.raw.take();
         input.time = Some(self.start.elapsed().as_secs_f64());
@@ -263,13 +273,19 @@ impl EguiGdi {
                 set_clipboard(txt);
             }
         }
-        apply_cursor(output.platform_output.cursor_icon);
+        let cursor_update = if output.platform_output.cursor_icon != self.last_cursor {
+            self.last_cursor = output.platform_output.cursor_icon;
+            Some(map_cursor(self.last_cursor))
+        } else {
+            None
+        };
 
         self.apply_textures(&output.textures_delta);
         let primitives = self.ctx.tessellate(output.shapes, self.scale);
         let min_y_px = ((min_y_logical * self.scale).floor() as usize).min(self.fb_h);
         self.rasterize(&primitives, min_y_px);
         self.blit(hwnd, min_y_px);
+        cursor_update
     }
 
     #[cfg(test)]
@@ -299,13 +315,16 @@ impl EguiGdi {
             };
             if let Some(pos) = image_delta.pos {
                 if let Some(tex) = self.textures.get_mut(id) {
+                    if pos[0] >= tex.w {
+                        continue;
+                    }
+                    let copy_w = w.min(tex.w.saturating_sub(pos[0]));
                     for y in 0..h {
                         let dy = pos[1] + y;
                         if dy >= tex.h {
                             continue;
                         }
                         let dst_row = dy * tex.w + pos[0];
-                        let copy_w = w.min(tex.w.saturating_sub(pos[0]));
                         tex.pixels[dst_row..dst_row + copy_w].copy_from_slice(&pixels[y * w..y * w + copy_w]);
                     }
                 }
@@ -343,22 +362,22 @@ impl EguiGdi {
 
             while i + 2 < idxs.len() {
                 // Fast-path: detect axis-aligned quad pairs (6 indices = 2 triangles sharing 2 vertices).
-                if i + 5 < idxs.len() {
-                    if let Some(q) = detect_aa_quad(verts, &idxs[i..i + 6], scale) {
-                        let x0 = (q.x0.round() as i32).max(clip_min_x);
-                        let y0 = (q.y0.round() as i32).max(clip_min_y);
-                        let x1 = (q.x1.round() as i32).min(clip_max_x);
-                        let y1 = (q.y1.round() as i32).min(clip_max_y);
-                        if x0 < x1 && y0 < y1 {
-                            if q.untextured || tex.is_none() {
-                                fill_solid_rect(&mut self.fb, w, x0 as usize, y0 as usize - top, x1 as usize, y1 as usize - top, q.color);
-                            } else if let Some(t) = tex {
-                                fill_textured_rect(&mut self.fb, w, top, x0, y0, x1, y1, &q, t);
-                            }
+                if i + 5 < idxs.len()
+                    && let Some(q) = detect_aa_quad(verts, &idxs[i..i + 6], scale)
+                {
+                    let x0 = (q.x0.round() as i32).max(clip_min_x);
+                    let y0 = (q.y0.round() as i32).max(clip_min_y);
+                    let x1 = (q.x1.round() as i32).min(clip_max_x);
+                    let y1 = (q.y1.round() as i32).min(clip_max_y);
+                    if x0 < x1 && y0 < y1 {
+                        if q.untextured || tex.is_none() {
+                            fill_solid_rect(&mut self.fb, w, x0 as usize, y0 as usize - top, x1 as usize, y1 as usize - top, q.color);
+                        } else if let Some(t) = tex {
+                            fill_textured_rect(&mut self.fb, w, top, x0, y0, x1, y1, &q, t);
                         }
-                        i += 6;
-                        continue;
                     }
+                    i += 6;
+                    continue;
                 }
 
                 // General triangle fallback (rounded corners, circles, diagonal strokes).
@@ -561,9 +580,9 @@ fn fill_solid_rect(fb: &mut [u32], stride: usize, x0: usize, y0: usize, x1: usiz
                 let dr = (d >> 16) & 0xFF;
                 let dg = (d >> 8) & 0xFF;
                 let db = d & 0xFF;
-                let or = (sr + ((dr * inv + 127) >> 8)).min(255);
-                let og = (sg + ((dg * inv + 127) >> 8)).min(255);
-                let ob = (sb + ((db * inv + 127) >> 8)).min(255);
+                let or = (sr + (dr * inv + 127) / 255).min(255);
+                let og = (sg + (dg * inv + 127) / 255).min(255);
+                let ob = (sb + (db * inv + 127) / 255).min(255);
                 *dst = 0xFF00_0000 | (or << 16) | (og << 8) | ob;
             }
         }
@@ -573,6 +592,9 @@ fn fill_solid_rect(fb: &mut [u32], stride: usize, x0: usize, y0: usize, x1: usiz
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn fill_textured_rect(fb: &mut [u32], stride: usize, top: usize, x0: i32, y0: i32, x1: i32, y1: i32, q: &AaQuad, tex: &Texture) {
+    if tex.w == 0 || tex.h == 0 {
+        return;
+    }
     let qw = (q.x1 - q.x0).max(1e-4);
     let qh = (q.y1 - q.y0).max(1e-4);
     let du = (q.u1 - q.u0) / qw;
@@ -643,18 +665,33 @@ fn raster_tri(
     clip_max_y: i32,
     tex: Option<&Texture>,
 ) {
+    let mut v1 = v1;
+    let mut v2 = v2;
     let x0 = v0.pos.x * scale;
     let y0 = v0.pos.y * scale;
-    let x1 = v1.pos.x * scale;
-    let y1 = v1.pos.y * scale;
-    let x2 = v2.pos.x * scale;
-    let y2 = v2.pos.y * scale;
+    let mut x1 = v1.pos.x * scale;
+    let mut y1 = v1.pos.y * scale;
+    let mut x2 = v2.pos.x * scale;
+    let mut y2 = v2.pos.y * scale;
 
-    let area = edge(x0, y0, x1, y1, x2, y2);
+    let mut area = edge(x0, y0, x1, y1, x2, y2);
     if area.abs() < 1e-4 {
         return;
     }
+    if area < 0.0 {
+        std::mem::swap(&mut v1, &mut v2);
+        std::mem::swap(&mut x1, &mut x2);
+        std::mem::swap(&mut y1, &mut y2);
+        area = -area;
+    }
     let inv_area = 1.0 / area;
+
+    // Top-left edge fill rule so shared diagonal edges of translucent triangles
+    // are never double-blended or skipped.
+    let is_top_left = |ax: f32, ay: f32, bx: f32, by: f32| (ay == by && bx < ax) || by > ay;
+    let tl0 = is_top_left(x1, y1, x2, y2);
+    let tl1 = is_top_left(x2, y2, x0, y0);
+    let tl2 = is_top_left(x0, y0, x1, y1);
 
     let min_x = (x0.min(x1).min(x2).floor() as i32).max(clip_min_x);
     let max_x = (x0.max(x1).max(x2).ceil() as i32).min(clip_max_x - 1);
@@ -665,7 +702,7 @@ fn raster_tri(
     }
 
     let flat_color = v0.color == v1.color && v1.color == v2.color;
-    let untextured = tex.is_none()
+    let untextured = tex.is_none_or(|t| t.w == 0 || t.h == 0)
         || (v0.uv.x <= 0.0001 && v0.uv.y <= 0.0001 && v1.uv.x <= 0.0001 && v1.uv.y <= 0.0001 && v2.uv.x <= 0.0001 && v2.uv.y <= 0.0001);
 
     // Incremental edge steps.
@@ -685,7 +722,10 @@ fn raster_tri(
         let row = (py as usize - top) * w;
         for px in min_x..=max_x {
             let w2 = 1.0 - w0 - w1;
-            if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+            let inside = (if tl0 { w0 >= 0.0 } else { w0 > 0.0 })
+                && (if tl1 { w1 >= 0.0 } else { w1 > 0.0 })
+                && (if tl2 { w2 >= 0.0 } else { w2 > 0.0 });
+            if inside {
                 let (sr, sg, sb, sa) = if flat_color {
                     (v0.color.r() as u32, v0.color.g() as u32, v0.color.b() as u32, v0.color.a() as u32)
                 } else {
@@ -814,16 +854,13 @@ fn configure_style(ctx: &egui::Context) {
     ctx.set_visuals(visuals);
 }
 
-fn apply_cursor(icon: CursorIcon) {
-    let id = match icon {
-        CursorIcon::PointingHand => IDC_HAND,
-        CursorIcon::Text => IDC_IBEAM,
-        _ => IDC_ARROW,
-    };
-    unsafe {
-        if let Ok(c) = LoadCursorW(None, id) {
-            SetCursor(Some(c));
-        }
+fn map_cursor(icon: CursorIcon) -> tao::window::CursorIcon {
+    match icon {
+        CursorIcon::PointingHand => tao::window::CursorIcon::Hand,
+        CursorIcon::Text => tao::window::CursorIcon::Text,
+        CursorIcon::ResizeHorizontal => tao::window::CursorIcon::EwResize,
+        CursorIcon::ResizeVertical => tao::window::CursorIcon::NsResize,
+        _ => tao::window::CursorIcon::Default,
     }
 }
 
@@ -902,7 +939,11 @@ pub fn set_clipboard(text: &str) {
             if !dst.is_null() {
                 std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
                 let _ = GlobalUnlock(hmem);
-                let _ = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0)));
+                if SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0))).is_err() {
+                    let _ = GlobalFree(Some(hmem));
+                }
+            } else {
+                let _ = GlobalFree(Some(hmem));
             }
         }
         let _ = CloseClipboard();

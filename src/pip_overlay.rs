@@ -103,10 +103,10 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                             _ => None,
                         }
                     };
-                    if let Some(act) = action {
-                        if let Some(cb) = ON_ACTION.get() {
-                            cb(act.to_string());
-                        }
+                    if let Some(act) = action
+                        && let Some(cb) = ON_ACTION.get()
+                    {
+                        cb(act.to_string());
                     }
                     // Swallow wheel / X-button over PiP so background apps don't scroll.
                     return LRESULT(1);
@@ -307,6 +307,98 @@ impl Layout {
     }
 }
 
+struct CachedSurface {
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    hbmp: windows::Win32::Graphics::Gdi::HBITMAP,
+    old: windows::Win32::Graphics::Gdi::HGDIOBJ,
+    bits: *mut u32,
+    w: i32,
+    h: i32,
+}
+
+unsafe impl Send for CachedSurface {}
+
+impl Drop for CachedSurface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.hdc, self.old);
+            let _ = DeleteObject(self.hbmp.into());
+            let _ = DeleteDC(self.hdc);
+        }
+    }
+}
+
+impl CachedSurface {
+    fn ensure(slot: &mut Option<Self>, w: i32, h: i32) -> Option<&mut Self> {
+        if slot.as_ref().is_some_and(|s| s.w == w && s.h == h) {
+            return slot.as_mut();
+        }
+        *slot = None;
+        unsafe {
+            let hdc = CreateCompatibleDC(None);
+            if hdc.is_invalid() {
+                return None;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down DIB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let Ok(hbmp) = CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(hdc);
+                return None;
+            };
+            if bits.is_null() {
+                let _ = DeleteObject(hbmp.into());
+                let _ = DeleteDC(hdc);
+                return None;
+            }
+            let old = SelectObject(hdc, hbmp.into());
+            *slot = Some(Self { hdc, hbmp, old, bits: bits as *mut u32, w, h });
+            slot.as_mut()
+        }
+    }
+
+    fn upload(&mut self, pixels: &[u32]) {
+        unsafe {
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), self.bits, pixels.len().min((self.w * self.h) as usize));
+        }
+    }
+
+    fn push(&self, hwnd: HWND, x: i32, y: i32, alpha: u8) {
+        unsafe {
+            let dst = POINT { x, y };
+            let size = SIZE { cx: self.w, cy: self.h };
+            let src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: alpha,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                None,
+                Some(&dst),
+                Some(&size),
+                Some(self.hdc),
+                Some(&src),
+                Default::default(),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+        }
+    }
+}
+
 struct OverlayState {
     visible: bool,
     /// Current timer interval, or 0 when stopped.
@@ -315,6 +407,7 @@ struct OverlayState {
     leave_ticks: u32,
     peek_ticks: u32,
     slider_ticks: u32,
+    missing_ticks: u32,
     dragging_vol: bool,
     last_vol_emit: Option<Instant>,
     prev_flags: u8,
@@ -322,6 +415,7 @@ struct OverlayState {
     pressed: Option<&'static str>,
     last_key: (i32, i32, i32, i32, u8, u8, u8, u8, u8),
     layout: Option<Layout>,
+    surface: Option<CachedSurface>,
 }
 
 static STATE: std::sync::Mutex<OverlayState> = std::sync::Mutex::new(OverlayState {
@@ -331,6 +425,7 @@ static STATE: std::sync::Mutex<OverlayState> = std::sync::Mutex::new(OverlayStat
     leave_ticks: 0,
     peek_ticks: 0,
     slider_ticks: 0,
+    missing_ticks: 0,
     dragging_vol: false,
     last_vol_emit: None,
     prev_flags: 0,
@@ -338,6 +433,7 @@ static STATE: std::sync::Mutex<OverlayState> = std::sync::Mutex::new(OverlayStat
     pressed: None,
     last_key: (0, 0, 0, 0, 0, 0, 0, 0, 0),
     layout: None,
+    surface: None,
 });
 
 fn run_thread() {
@@ -397,25 +493,25 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if let Ok(mut st) = STATE.lock() {
                 let hit = st.layout.as_ref().and_then(|l| l.hit_test(lx, ly));
                 st.pressed = hit;
-                if hit == Some("slider") {
-                    if let Some(l) = &st.layout {
-                        let vol = l.volume_from_x(lx);
-                        VOLUME.store(vol, Ordering::SeqCst);
-                        let mut f = FLAGS.load(Ordering::SeqCst);
-                        if vol == 0 { f |= FLAG_MUTED; } else { f &= !FLAG_MUTED; }
-                        FLAGS.store(f, Ordering::SeqCst);
-                        st.dragging_vol = true;
-                        st.slider_ticks = 90;
-                        st.last_vol_emit = Some(Instant::now());
-                        emit_vol = Some(vol);
-                        unsafe { SetCapture(hwnd); }
-                    }
+                if hit == Some("slider")
+                    && let Some(l) = &st.layout
+                {
+                    let vol = l.volume_from_x(lx);
+                    VOLUME.store(vol, Ordering::SeqCst);
+                    let mut f = FLAGS.load(Ordering::SeqCst);
+                    if vol == 0 { f |= FLAG_MUTED; } else { f &= !FLAG_MUTED; }
+                    FLAGS.store(f, Ordering::SeqCst);
+                    st.dragging_vol = true;
+                    st.slider_ticks = 90;
+                    st.last_vol_emit = Some(Instant::now());
+                    emit_vol = Some(vol);
+                    unsafe { SetCapture(hwnd); }
                 }
             }
-            if let Some(vol) = emit_vol {
-                if let Some(cb) = ON_ACTION.get() {
-                    cb(format!("vol:{vol}"));
-                }
+            if let Some(vol) = emit_vol
+                && let Some(cb) = ON_ACTION.get()
+            {
+                cb(format!("vol:{vol}"));
             }
             tick(hwnd, true);
             LRESULT(0)
@@ -424,30 +520,30 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let lx = (lparam.0 & 0xFFFF) as i16 as f32;
             let mut emit_vol: Option<u8> = None;
             let mut dragging = false;
-            if let Ok(mut st) = STATE.lock() {
-                if st.dragging_vol {
-                    dragging = true;
-                    if let Some(l) = &st.layout {
-                        let vol = l.volume_from_x(lx);
-                        VOLUME.store(vol, Ordering::SeqCst);
-                        let mut f = FLAGS.load(Ordering::SeqCst);
-                        if vol == 0 { f |= FLAG_MUTED; } else { f &= !FLAG_MUTED; }
-                        FLAGS.store(f, Ordering::SeqCst);
-                        st.slider_ticks = 90;
-                        let should_emit = st
-                            .last_vol_emit
-                            .is_none_or(|t| t.elapsed().as_millis() >= 25);
-                        if should_emit {
-                            st.last_vol_emit = Some(Instant::now());
-                            emit_vol = Some(vol);
-                        }
+            if let Ok(mut st) = STATE.lock()
+                && st.dragging_vol
+            {
+                dragging = true;
+                if let Some(l) = &st.layout {
+                    let vol = l.volume_from_x(lx);
+                    VOLUME.store(vol, Ordering::SeqCst);
+                    let mut f = FLAGS.load(Ordering::SeqCst);
+                    if vol == 0 { f |= FLAG_MUTED; } else { f &= !FLAG_MUTED; }
+                    FLAGS.store(f, Ordering::SeqCst);
+                    st.slider_ticks = 90;
+                    let should_emit = st
+                        .last_vol_emit
+                        .is_none_or(|t| t.elapsed().as_millis() >= 25);
+                    if should_emit {
+                        st.last_vol_emit = Some(Instant::now());
+                        emit_vol = Some(vol);
                     }
                 }
             }
-            if let Some(vol) = emit_vol {
-                if let Some(cb) = ON_ACTION.get() {
-                    cb(format!("vol:{vol}"));
-                }
+            if let Some(vol) = emit_vol
+                && let Some(cb) = ON_ACTION.get()
+            {
+                cb(format!("vol:{vol}"));
             }
             if dragging {
                 tick(hwnd, true);
@@ -487,10 +583,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if was_dragging {
                 unsafe { let _ = ReleaseCapture(); }
             }
-            if let Some(kind) = emit_action {
-                if let Some(cb) = ON_ACTION.get() {
-                    cb(kind);
-                }
+            if let Some(kind) = emit_action
+                && let Some(cb) = ON_ACTION.get()
+            {
+                cb(kind);
             }
             tick(hwnd, true);
             LRESULT(0)
@@ -554,6 +650,8 @@ fn hide(hwnd: HWND, st: &mut OverlayState, kill_timer: bool) {
     st.dragging_vol = false;
     if kill_timer {
         st.prev_flags = 0;
+        st.missing_ticks = 0;
+        st.surface = None;
     }
     st.hover = None;
     st.pressed = None;
@@ -567,42 +665,64 @@ fn poll_ms(alpha: f32, slider_ticks: u32, dragging: bool) -> u32 {
 
 fn tick(hwnd: HWND, force: bool) {
     let flags = FLAGS.load(Ordering::SeqCst);
-    let Ok(mut st) = STATE.lock() else { return };
+    let notify_closed = {
+        let Ok(mut st) = STATE.lock() else { return };
 
-    if flags & FLAG_OPEN == 0 {
-        hide(hwnd, &mut st, true);
-        return;
-    }
-    ensure_mouse_hook(true);
-    update(hwnd, &mut st, flags, force);
-    let ms = poll_ms(st.alpha, st.slider_ticks.into(), st.dragging_vol);
-    if st.timer_ms != ms {
-        unsafe { SetTimer(Some(hwnd), TIMER_ID, ms, None); }
-        st.timer_ms = ms;
+        if flags & FLAG_OPEN == 0 {
+            hide(hwnd, &mut st, true);
+            return;
+        }
+        ensure_mouse_hook(true);
+        let closed = update(hwnd, &mut st, flags, force);
+        if closed {
+            FLAGS.fetch_and(!FLAG_OPEN, Ordering::SeqCst);
+            crate::win::clear_pip_hwnd();
+            hide(hwnd, &mut st, true);
+        } else {
+            let ms = poll_ms(st.alpha, st.slider_ticks, st.dragging_vol);
+            if st.timer_ms != ms {
+                unsafe { SetTimer(Some(hwnd), TIMER_ID, ms, None); }
+                st.timer_ms = ms;
+            }
+        }
+        closed
+    };
+    if notify_closed
+        && let Some(cb) = ON_ACTION.get()
+    {
+        cb("pip_closed".to_string());
     }
 }
 
-fn update(hwnd: HWND, st: &mut OverlayState, flags: u8, force: bool) {
+/// Returns `true` if the PiP window vanished without sending `leavepictureinpicture`.
+fn update(hwnd: HWND, st: &mut OverlayState, flags: u8, force: bool) -> bool {
     let pip_raw = crate::win::pip_hwnd();
     if pip_raw == 0 {
+        st.missing_ticks = st.missing_ticks.saturating_add(1);
         hide(hwnd, st, false);
-        return;
+        return st.missing_ticks > 150;
     }
     let pip_hwnd = HWND(pip_raw as _);
     unsafe {
-        if !IsWindow(Some(pip_hwnd)).as_bool() || !IsWindowVisible(pip_hwnd).as_bool() || IsIconic(pip_hwnd).as_bool() {
+        if !IsWindow(Some(pip_hwnd)).as_bool() {
             hide(hwnd, st, false);
-            return;
+            return true;
+        }
+        if !IsWindowVisible(pip_hwnd).as_bool() || IsIconic(pip_hwnd).as_bool() {
+            st.missing_ticks = st.missing_ticks.saturating_add(1);
+            hide(hwnd, st, false);
+            return st.missing_ticks > 60;
         }
     }
+    st.missing_ticks = 0;
     let mut pip_rect = RECT::default();
     if unsafe { GetWindowRect(pip_hwnd, &mut pip_rect) }.is_err() {
         hide(hwnd, st, false);
-        return;
+        return false;
     }
     if pip_rect.right - pip_rect.left < 120 || pip_rect.bottom - pip_rect.top < 120 {
         hide(hwnd, st, false);
-        return;
+        return false;
     }
     let dpi = unsafe { GetDpiForWindow(pip_hwnd) };
     let mut pt = POINT::default();
@@ -613,19 +733,20 @@ fn update(hwnd: HWND, st: &mut OverlayState, flags: u8, force: bool) {
     // keep it open while dragging, hovering the volume button or slider, or
     // briefly after wheel/mute adjustments.
     let mut show_slider = st.dragging_vol || st.slider_ticks > 0;
-    if !show_slider {
-        if let Some(probe) = Layout::for_pip(pip_rect, dpi, flags, false) {
-            if pt.x >= probe.x && pt.x <= probe.x + probe.w && pt.y >= probe.y && pt.y <= probe.y + probe.h {
-                if probe.hit_test((pt.x - probe.x) as f32, (pt.y - probe.y) as f32) == Some("volume") {
-                    show_slider = true;
-                    st.slider_ticks = 30;
-                }
-            }
-        }
+    if !show_slider
+        && let Some(probe) = Layout::for_pip(pip_rect, dpi, flags, false)
+        && pt.x >= probe.x
+        && pt.x <= probe.x + probe.w
+        && pt.y >= probe.y
+        && pt.y <= probe.y + probe.h
+        && probe.hit_test((pt.x - probe.x) as f32, (pt.y - probe.y) as f32) == Some("volume")
+    {
+        show_slider = true;
+        st.slider_ticks = 30;
     }
     let Some(layout) = Layout::for_pip(pip_rect, dpi, flags, show_slider) else {
         hide(hwnd, st, false);
-        return;
+        return false;
     };
     let in_overlay = pt.x >= layout.x && pt.x <= layout.x + layout.w && pt.y >= layout.y && pt.y <= layout.y + layout.h;
     st.hover = if in_overlay {
@@ -671,7 +792,7 @@ fn update(hwnd: HWND, st: &mut OverlayState, flags: u8, force: bool) {
         SLIDER_OPEN.store(false, Ordering::Relaxed);
         LAST_POS.store(u64::MAX, Ordering::Relaxed);
         st.layout = Some(layout);
-        return;
+        return false;
     }
 
     let vol = VOLUME.load(Ordering::SeqCst);
@@ -692,19 +813,24 @@ fn update(hwnd: HWND, st: &mut OverlayState, flags: u8, force: bool) {
         _ => 0,
     };
     let key = (layout.x, layout.y, layout.w, layout.h, flags, alpha_u8, hover_id, press_id, vol);
-    let visual_changed = !st.visible
+    let content_changed = st.surface.is_none()
         || key.2 != st.last_key.2
         || key.3 != st.last_key.3
         || key.4 != st.last_key.4
-        || key.5 != st.last_key.5
         || key.6 != st.last_key.6
         || key.7 != st.last_key.7
         || key.8 != st.last_key.8;
+    let alpha_changed = !st.visible || key.5 != st.last_key.5;
     let pos_changed = key.0 != st.last_key.0 || key.1 != st.last_key.1;
 
-    if force || visual_changed {
-        let pixels = render(&layout, flags, vol, st.hover, st.pressed);
-        push_layered(hwnd, layout.x, layout.y, layout.w, layout.h, alpha_u8, &pixels);
+    if force || content_changed || alpha_changed {
+        if let Some(surf) = CachedSurface::ensure(&mut st.surface, layout.w, layout.h) {
+            if force || content_changed {
+                let pixels = render(&layout, flags, vol, st.hover, st.pressed);
+                surf.upload(&pixels);
+            }
+            surf.push(hwnd, layout.x, layout.y, alpha_u8);
+        }
         if !st.visible {
             unsafe {
                 let _ = SetWindowPos(
@@ -754,49 +880,7 @@ fn update(hwnd: HWND, st: &mut OverlayState, flags: u8, force: bool) {
         st.last_key.1 = layout.y;
     }
     st.layout = Some(layout);
-}
-
-fn push_layered(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, alpha: u8, pixels: &[u32]) {
-    unsafe {
-        let hdc = CreateCompatibleDC(None);
-        if hdc.is_invalid() {
-            return;
-        }
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h, // top-down DIB
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let Ok(hbmp) = CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-            let _ = DeleteDC(hdc);
-            return;
-        };
-        if !bits.is_null() {
-            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u32, pixels.len());
-        }
-        let old = SelectObject(hdc, hbmp.into());
-        let dst = POINT { x, y };
-        let size = SIZE { cx: w, cy: h };
-        let src = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: alpha,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        let _ = UpdateLayeredWindow(hwnd, None, Some(&dst), Some(&size), Some(hdc), Some(&src), Default::default(), Some(&blend), ULW_ALPHA);
-        SelectObject(hdc, old);
-        let _ = DeleteObject(hbmp.into());
-        let _ = DeleteDC(hdc);
-    }
+    false
 }
 
 // ---- Anti-aliased SDF rasterizer (premultiplied BGRA) -------------------------

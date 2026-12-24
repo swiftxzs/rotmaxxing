@@ -48,10 +48,10 @@ interface StoryRecord {
   const storyMedia = new Map<string, StoryRecord>(); // storyId -> { id, video, image, user }
   const storyLatestByUser = new Map<string, StoryRecord>(); // username -> { id, video, image, user }
 
-  function harvestStories(obj: unknown, userHint: string, depth = 0): void {
+  function harvestStories(obj: unknown, userHint: string, inStory: boolean, depth = 0): void {
     if (!obj || typeof obj !== 'object' || depth > 12) return;
     if (Array.isArray(obj)) {
-      for (let i = 0; i < obj.length && i < 80; i++) harvestStories(obj[i], userHint, depth + 1);
+      for (let i = 0; i < obj.length && i < 80; i++) harvestStories(obj[i], userHint, inStory, depth + 1);
       return;
     }
     if (!isRecord(obj)) return;
@@ -73,6 +73,7 @@ interface StoryRecord {
     const firstCand = Array.isArray(candidates) ? candidates[0] : undefined;
     const img = isRecord(firstCand) ? firstCand['url'] : undefined;
 
+    const isStoryItem = inStory || 'expiring_at' in obj || obj['product_type'] === 'story';
     if (pk && (vid || img)) {
       const key = String(pk).split('_')[0] || String(pk);
       const rec: StoryRecord = {
@@ -86,26 +87,53 @@ interface StoryRecord {
         const oldest = storyMedia.keys().next();
         if (!oldest.done) storyMedia.delete(oldest.value);
       }
-      if (u) storyLatestByUser.set(u.toLowerCase(), rec);
+      if (u && isStoryItem) {
+        storyLatestByUser.set(u.toLowerCase(), rec);
+        if (storyLatestByUser.size > 100) {
+          const oldest = storyLatestByUser.keys().next();
+          if (!oldest.done) storyLatestByUser.delete(oldest.value);
+        }
+      }
     }
 
     for (const k of Object.keys(obj)) {
       if (k === 'video_versions' || k === 'image_versions2') continue;
       const val = obj[k];
-      if (val && typeof val === 'object') harvestStories(val, u, depth + 1);
+      if (val && typeof val === 'object') {
+        const childStory = inStory || /reels_media|story|stories/i.test(k);
+        harvestStories(val, u, childStory, depth + 1);
+      }
+    }
+  }
+
+  function harvestTextPayload(raw: string, fromStoryEndpoint: boolean): void {
+    const cleaned = raw.replace(/^\s*for\s*\(;;\);/, '').trim();
+    if (!cleaned) return;
+    // Instagram GraphQL may stream multiple JSON objects separated by newlines (NDJSON).
+    const lines = cleaned.includes('\n') ? cleaned.split('\n') : [cleaned];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) continue;
+      try {
+        harvestStories(JSON.parse(trimmed) as unknown, '', fromStoryEndpoint);
+      } catch {
+        /* ignore malformed chunk */
+      }
     }
   }
 
   const STORY_API = /\/graphql|\/api\/v1\/feed\/reels_media|\/api\/v1\/stories\//;
+  const STORY_ONLY_API = /\/api\/v1\/feed\/reels_media|\/api\/v1\/stories\//;
   const origFetch = window.fetch;
   window.fetch = async function (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const res = await origFetch.call(this, input, init);
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (STORY_API.test(url) && res.ok) {
+      const storyEp = STORY_ONLY_API.test(url);
       res
         .clone()
-        .json()
-        .then((d: unknown) => harvestStories(d, ''))
+        .text()
+        .then((t: string) => harvestTextPayload(t, storyEp))
         .catch(() => {});
     }
     return res;
@@ -123,12 +151,18 @@ interface StoryRecord {
 
   const origSend = XHR.send;
   XHR.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null): void {
-    if (STORY_API.test(this.__rdIgUrl || '')) {
+    const reqUrl = this.__rdIgUrl || '';
+    if (STORY_API.test(reqUrl)) {
+      const storyEp = STORY_ONLY_API.test(reqUrl);
       this.addEventListener(
         'load',
         () => {
           try {
-            if (this.responseText) harvestStories(JSON.parse(this.responseText) as unknown, '');
+            if (this.responseType === 'json') {
+              if (this.response) harvestStories(this.response as unknown, '', storyEp);
+            } else if ((this.responseType === '' || this.responseType === 'text') && this.responseText) {
+              harvestTextPayload(this.responseText, storyEp);
+            }
           } catch {
             /* ignore non-JSON responses */
           }
@@ -151,16 +185,32 @@ interface StoryRecord {
     return IG_POST.test(location.pathname) ? (location.href.split('?')[0] ?? location.href) : '';
   }
 
+  const RESERVED_IG_ROUTES = new Set([
+    'explore', 'reels', 'direct', 'accounts', 'stories', 'p', 'tv', 'legal', 'about', 'nametag', 'developer', 'emails',
+  ]);
+
   function igName(url: string, frame: Element): string {
     const sm = location.pathname.match(IG_STORY);
     if (sm && sm[1]) return `${sm[1]} - story-${sm[2] || Date.now()}`;
     const m = url.match(/instagram\.com\/(?:([\w.]+)\/)?(?:p|reel|reels|tv)\/([\w-]+)/);
     let author = m?.[1] || '';
     if (!author) {
-      const scope: ParentNode = frame.closest('article') || frame.closest('[role="dialog"]') || document;
-      const a = [...scope.querySelectorAll('a[href]')].find((x) => /^\/[\w.]+\/$/.test(x.getAttribute('href') || ''));
-      const href = a?.getAttribute('href');
-      author = href ? href.replace(/\//g, '') : '';
+      const container = frame.closest('article') || frame.closest('[role="dialog"]');
+      const scopes: ParentNode[] = container
+        ? [...container.querySelectorAll('header'), container]
+        : [...document.querySelectorAll('main header'), document];
+      for (const scope of scopes) {
+        const a = [...scope.querySelectorAll('a[href]')].find((x) => {
+          const h = x.getAttribute('href') || '';
+          const match = h.match(/^\/([\w.]+)\/$/);
+          return Boolean(match && match[1] && !RESERVED_IG_ROUTES.has(match[1].toLowerCase()));
+        });
+        const href = a?.getAttribute('href');
+        if (href) {
+          author = href.replace(/\//g, '');
+          break;
+        }
+      }
     }
     return (author ? author + ' - ' : 'instagram - ') + (m?.[2] ?? Date.now());
   }
@@ -185,7 +235,7 @@ interface StoryRecord {
       const user = sm[1].toLowerCase();
       const sid = sm[2] || '';
       const rec = (sid ? storyMedia.get(sid) : undefined) || storyLatestByUser.get(user);
-      const v = frame.querySelector('video') || document.querySelector('video');
+      const v = frame.querySelector('video');
       const name = igName(url, frame);
       if (v) {
         const direct =
@@ -195,22 +245,21 @@ interface StoryRecord {
           sendIpc({ t: 'dl', url, video: false, images: [direct], name });
           return;
         }
+        // Video story using MSE blob: URL with no harvested direct stream — hand off to yt-dlp.
+        sendIpc({ t: 'dl', url, video: true, images: [], name });
+        return;
       }
       const imgs = [...frame.querySelectorAll<HTMLImageElement>('img')]
         .filter((img) => box(img).width >= 150)
         .map(largest)
         .filter((u) => u.startsWith('https://'));
       const photo = imgs[0] || (rec && rec.image && rec.image.startsWith('https://') ? rec.image : '');
-      if (photo && !v) {
+      if (photo) {
         sendIpc({ t: 'dl', url, video: false, images: [photo], name });
         return;
       }
       if (rec && rec.video && rec.video.startsWith('https://')) {
         sendIpc({ t: 'dl', url, video: false, images: [rec.video], name });
-        return;
-      }
-      if (photo) {
-        sendIpc({ t: 'dl', url, video: false, images: [photo], name });
         return;
       }
     }
@@ -395,7 +444,9 @@ interface StoryRecord {
     true,
   );
   const unmute = (v: EventTarget | null): void => {
-    if (!(v instanceof HTMLVideoElement) || v.__rdMirror || !v.muted) return;
+    if (!(v instanceof HTMLVideoElement) || v.__rdMirror || !v.muted || v.__rdBlurMuted || document.hidden || window.__rdUserPaused) {
+      return;
+    }
     try {
       if (sessionStorage.getItem(MUTE_KEY)) return;
     } catch {
@@ -404,11 +455,18 @@ interface StoryRecord {
     const sw = switchOf(v);
     if (!sw || !sw.querySelector('svg[aria-label="Audio is muted"]')) return;
     sw.click();
+    let userPaused = false;
+    const onPause = (): void => {
+      userPaused = true;
+    };
+    v.addEventListener('pause', onPause, { once: true });
     for (const wait of [150, 500, 1000, 1600]) {
       window.setTimeout(() => {
+        if (userPaused || window.__rdUserPaused || document.hidden || v.__rdBlurMuted) return;
         if (v.paused && v.isConnected && !v.ended) v.play().catch(() => {});
       }, wait);
     }
+    window.setTimeout(() => v.removeEventListener('pause', onPause), 1700);
   };
   document.addEventListener('playing', (e) => window.setTimeout(() => unmute(e.target), 120), true);
 
@@ -422,8 +480,15 @@ interface StoryRecord {
     feedItem: (el) => (el ? el.closest('article') : null),
     scanDownloads: igScan,
     downloadCurrent() {
+      const bestFrame = [...document.querySelectorAll<HTMLElement>('.rm-dl-frame')]
+        .filter((f) => onScreen(f) > 20000)
+        .sort((a, b) => onScreen(b) - onScreen(a))[0];
+      if (bestFrame) {
+        void igDownload(bestFrame);
+        return;
+      }
       const { scope } = igScope();
-      const v = scope.querySelector<HTMLVideoElement>('video') || document.querySelector<HTMLVideoElement>('video');
+      const v = scope.querySelector<HTMLVideoElement>('video');
       if (v) void igDownload(frameOf(v));
       else sendIpc({ t: 'key', k: 'download' });
     },
@@ -437,7 +502,22 @@ interface StoryRecord {
           .map(frameOf);
       }
       items.sort((a, b) => box(a).top - box(b).top);
-      const pick = dir > 0 ? items.find((el) => box(el).top > 60) : items.filter((el) => box(el).top < -60).pop();
+      if (!items.length) return;
+      const midY = innerHeight / 2;
+      let curIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < items.length; i++) {
+        const el = items[i];
+        if (!el) continue;
+        const r = box(el);
+        const d = Math.abs((r.top + r.bottom) / 2 - midY);
+        if (d < bestDist) {
+          bestDist = d;
+          curIdx = i;
+        }
+      }
+      const nextIdx = curIdx + (dir > 0 ? 1 : -1);
+      const pick = items[nextIdx];
       if (pick) pick.scrollIntoView({ block: reels ? 'center' : 'start', behavior: 'smooth' });
     },
   });

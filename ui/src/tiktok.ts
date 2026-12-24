@@ -58,7 +58,7 @@ interface TikTokPostInfo {
   window.__rdAds = adStats;
 
   function cleanFeed(text: string): string {
-    if (!getFilters().hideSponsored || text.indexOf('itemList') < 0) return text;
+    if (!getFilters().hideSponsored || (!text.includes('itemList') && !text.includes('item_list'))) return text;
     try {
       const parsed: unknown = JSON.parse(text);
       if (!isRecord(parsed)) return text;
@@ -94,8 +94,13 @@ interface TikTokPostInfo {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (!FEED_API.test(url) || !res.ok) return res;
     try {
-      const text = cleanFeed(await res.clone().text());
-      return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers });
+      const origText = await res.clone().text();
+      const cleaned = cleanFeed(origText);
+      if (cleaned === origText) return res;
+      const headers = new Headers(res.headers);
+      headers.delete('content-length');
+      headers.delete('content-encoding');
+      return new Response(cleaned, { status: res.status, statusText: res.statusText, headers });
     } catch {
       return res;
     }
@@ -108,6 +113,8 @@ interface TikTokPostInfo {
     ...args: [method: string, url: string | URL, async?: boolean, username?: string | null, password?: string | null]
   ): void {
     this.__rdFeed = FEED_API.test(String(args[1]));
+    this.__rdClean = undefined;
+    this.__rdCleanJson = undefined;
     Reflect.apply(origOpen, this, args);
   } as typeof origOpen;
 
@@ -123,9 +130,20 @@ interface TikTokPostInfo {
         if (this.__rdClean === undefined) {
           const raw = typeof v === 'string' ? v : this.responseType === 'json' && v ? JSON.stringify(v) : null;
           this.__rdClean = raw == null ? null : cleanFeed(raw);
+          this.__rdCleanJson = undefined;
         }
         if (this.__rdClean == null) return v;
-        return prop === 'response' && this.responseType === 'json' ? (JSON.parse(this.__rdClean) as unknown) : this.__rdClean;
+        if (prop === 'response' && this.responseType === 'json') {
+          if (this.__rdCleanJson === undefined) {
+            try {
+              this.__rdCleanJson = JSON.parse(this.__rdClean) as unknown;
+            } catch {
+              return v;
+            }
+          }
+          return this.__rdCleanJson;
+        }
+        return this.__rdClean;
       },
     });
   }
@@ -133,6 +151,7 @@ interface TikTokPostInfo {
   // ---- Skip sponsored / muted-keyword overlay posts -------------------------
   let scrollDir = 1;
   let lastSkip = 0;
+  let lastSkippedFingerprint = '';
 
   function trackDirection(): void {
     addEventListener(
@@ -170,7 +189,7 @@ interface TikTokPostInfo {
     const layer = document.querySelector('[data-e2e="anchoring-description-layer"]');
     if (!layer) return;
     let skipIt = false;
-    shortTexts(layer, kw.length ? 200 : 30, (_n, t) => {
+    shortTexts(layer, kw.length ? 2000 : 40, (_n, t) => {
       if (f.hideSponsored && SPONSORED.has(t)) skipIt = true;
       else if (kw.length) {
         const low = t.toLowerCase();
@@ -178,11 +197,14 @@ interface TikTokPostInfo {
       }
     });
     if (!skipIt || Date.now() - lastSkip < 900) return;
+    const fp = (ttCurrent().id || '') + '|' + (layer.textContent || '').trim().slice(0, 120);
+    if (fp === lastSkippedFingerprint) return;
     const btn =
       (scrollDir < 0 ? document.querySelector<HTMLElement>('[data-e2e="feed-navigation-prev"]:not([disabled])') : null) ||
       document.querySelector<HTMLElement>('[data-e2e="feed-navigation-next"]:not([disabled])');
     if (!btn) return;
     lastSkip = Date.now();
+    lastSkippedFingerprint = fp;
     btn.click();
     sendIpc({ t: 'hidden', n: 1 });
   }
@@ -209,10 +231,17 @@ interface TikTokPostInfo {
     const idFromDom = idEl ? idEl.getAttribute('data-more-menu-item-id') || idEl.id.split('-').pop() || '' : '';
     const id = fromUrl?.[3] ?? idFromDom;
     const kind = fromUrl?.[2] ?? 'video';
-    const photoBox = [...document.querySelectorAll('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]')].sort(
-      (a, b) => box(b).height - box(a).height,
-    )[0];
-    return { author, id, kind, photoBox: photoBox && box(photoBox).height > 100 ? photoBox : null };
+    const bestPhoto = [
+      ...document.querySelectorAll('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]'),
+    ]
+      .map((el): [Element, number] => [el, onScreen(el)])
+      .filter(([, area]) => area > 20000)
+      .sort((a, b) => b[1] - a[1])[0];
+    const bestVideoArea = [...document.querySelectorAll<HTMLVideoElement>('video')]
+      .filter((v) => !v.__rdMirror && v.readyState > 0)
+      .reduce((max, v) => Math.max(max, onScreen(v)), 0);
+    const photoBox = bestPhoto && bestPhoto[1] >= bestVideoArea ? bestPhoto[0] : null;
+    return { author, id, kind, photoBox };
   }
 
   async function ttDownload(): Promise<void> {
@@ -221,7 +250,8 @@ interface TikTokPostInfo {
       sendIpc({ t: 'dl', url: '', images: [] });
       return;
     }
-    const name = (author || 'tiktok') + ' - ' + id;
+    const safeAuthor = author || 'tiktok';
+    const name = safeAuthor + ' - ' + id;
     if (photoBox) {
       const slides = [...photoBox.querySelectorAll<HTMLElement>('.swiper-slide:not(.swiper-slide-duplicate)')].sort(
         (a, b) => (+(a.dataset['swiperSlideIndex'] || 0) || 0) - (+(b.dataset['swiperSlideIndex'] || 0) || 0),
@@ -233,10 +263,10 @@ interface TikTokPostInfo {
           if (u.startsWith('https://')) images.set(pathKey(u), u);
         }
       }
-      sendIpc({ t: 'dl', url: `https://www.tiktok.com/@${author}/photo/${id}`, images: [...images.values()], name });
+      sendIpc({ t: 'dl', url: `https://www.tiktok.com/@${safeAuthor}/photo/${id}`, images: [...images.values()], name });
     } else {
       const seg = kind === 'story' ? 'story' : 'video';
-      sendIpc({ t: 'dl', url: `https://www.tiktok.com/@${author || 'tiktok'}/${seg}/${id}`, video: true, images: [], name });
+      sendIpc({ t: 'dl', url: `https://www.tiktok.com/@${safeAuthor}/${seg}/${id}`, video: true, images: [], name });
     }
   }
 
@@ -285,11 +315,23 @@ interface TikTokPostInfo {
     for (const share of document.querySelectorAll('[data-e2e="share-icon"]')) {
       if (!box(share).width) continue;
       let slot: Element = share;
-      while (slot.parentElement && !slot.parentElement.querySelector('[data-e2e="like-icon"], [data-e2e="comment-icon"]')) {
+      let depth = 0;
+      while (
+        depth < 6 &&
+        slot.parentElement &&
+        !slot.parentElement.querySelector('[data-e2e="like-icon"], [data-e2e="comment-icon"]')
+      ) {
         slot = slot.parentElement;
+        depth++;
       }
       const column = slot.parentElement;
-      if (!column || column.querySelector(':scope > .rm-dl')) continue;
+      if (
+        !column ||
+        !column.querySelector('[data-e2e="like-icon"], [data-e2e="comment-icon"]') ||
+        column.querySelector(':scope > .rm-dl')
+      ) {
+        continue;
+      }
       slot.after(makeButton('rm-dl-tt', ttDownload));
     }
     // TikTok Profile avatar download button.
@@ -354,7 +396,9 @@ interface TikTokPostInfo {
   // ---- 60 fps animated canvas PiP mirror ------------------------------------
   function currentMedia(skipEl?: HTMLVideoElement): CurrentMedia | null {
     const photos = [...document.querySelectorAll('[class*="DivPhotoPlayerContainer"], [class*="DivPhotoVideoContainer"]')];
-    const videos = [...document.querySelectorAll<HTMLVideoElement>('video')].filter((v) => v.readyState > 0 && v !== skipEl);
+    const videos = [...document.querySelectorAll<HTMLVideoElement>('video')].filter(
+      (v) => !v.__rdMirror && v.readyState > 0 && v !== skipEl,
+    );
     const shown = (el: Element): boolean => !el.checkVisibility || el.checkVisibility({ visibilityProperty: true });
     const scored: Array<[Element, number]> = [...photos, ...videos]
       .filter(shown)
@@ -370,18 +414,31 @@ interface TikTokPostInfo {
         [...el.querySelectorAll<HTMLImageElement>('img')].sort((a, b) => onScreen(b) - onScreen(a))[0];
       return img ? { photo: img } : null;
     }
-    // Fallback when main window is minimized/shrunk: keep tracking the active playing or ready video.
+    // Fallback when main window is minimized/shrunk: keep tracking active playing video or slideshow photo.
     const playing =
       videos.find((v) => !v.paused && v.readyState >= 2 && v.videoWidth > 0) ||
       videos.find((v) => v.readyState >= 2 && v.videoWidth > 0);
-    return playing ? { video: playing } : null;
+    if (playing) return { video: playing };
+    for (const ph of photos) {
+      const img = ph.querySelector<HTMLImageElement>('.swiper-slide-active img, img');
+      if (img && img.naturalWidth > 0) return { photo: img };
+    }
+    return null;
   }
 
+  let activeCleanup: (() => void) | null = null;
+  let photoPipOpening = false;
   window.__rdPhotoPipMirror = null;
   window.__rdMirrorVideo = null;
   window.__rdPhotoPip = async (from?: HTMLVideoElement): Promise<'ok' | 'none'> => {
+    if (photoPipOpening) return 'ok';
     const first = currentMedia();
     if (!first) return 'none';
+    photoPipOpening = true;
+    if (activeCleanup) {
+      activeCleanup();
+      activeCleanup = null;
+    }
     const MAX = 960;
     const FADE_MS = 220;
     const ease = (ms: number): number => {
@@ -400,17 +457,16 @@ interface TikTokPostInfo {
     };
 
     const images = new Map<string, HTMLImageElement>();
-    const loadImage = (srcUrl: string): HTMLImageElement => {
+    const loadImage = (srcUrl: string): HTMLImageElement | null => {
+      if (!srcUrl || !srcUrl.startsWith('http')) return null;
       let im = images.get(srcUrl);
       if (!im) {
         im = new Image();
         im.crossOrigin = 'anonymous';
         const imgRef = im;
         imgRef.onerror = () => {
-          if (!imgRef.__retried) {
-            imgRef.__retried = true;
-            imgRef.src = srcUrl + (srcUrl.includes('?') ? '&' : '?') + '_rd=1';
-          }
+          // Evict failed entries without mutating signed CDN query strings.
+          if (images.get(srcUrl) === imgRef) images.delete(srcUrl);
         };
         imgRef.src = srcUrl;
         images.set(srcUrl, imgRef);
@@ -421,7 +477,7 @@ interface TikTokPostInfo {
       }
       return im;
     };
-    const photoOf = (m: { photo: HTMLImageElement }): HTMLImageElement =>
+    const photoOf = (m: { photo: HTMLImageElement }): HTMLImageElement | null =>
       loadImage(largest(m.photo) || m.photo.currentSrc || m.photo.src);
     const dims = (el: DrawableSource): [number, number] =>
       el instanceof HTMLVideoElement
@@ -441,19 +497,23 @@ interface TikTokPostInfo {
 
     if (from && from.videoWidth) {
       [W, H] = sizeFor(from.videoWidth, from.videoHeight);
-    } else {
-      const el: DrawableSource = 'video' in first ? first.video : photoOf(first);
-      if (ready(el)) {
-        const [dw, dh] = dims(el);
+    } else if ('video' in first) {
+      if (ready(first.video)) {
+        const [dw, dh] = dims(first.video);
         [W, H] = sizeFor(dw, dh);
       }
+    } else if (first.photo.naturalWidth > 0 && first.photo.naturalHeight > 0) {
+      [W, H] = sizeFor(first.photo.naturalWidth, first.photo.naturalHeight);
     }
 
     const canvas = document.createElement('canvas');
     canvas.width = W;
     canvas.height = H;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return 'none';
+    if (!ctx) {
+      photoPipOpening = false;
+      return 'none';
+    }
     ctx.imageSmoothingQuality = 'high';
 
     const prev = document.createElement('canvas');
@@ -479,6 +539,7 @@ interface TikTokPostInfo {
     let settled = false;
     let raf = 0;
     let timer = 0;
+    let settleTimer = 0;
     let stopped = false;
 
     const cover = (w: number, h: number): [number, number, number, number] => {
@@ -592,12 +653,24 @@ interface TikTokPostInfo {
               snapshot();
               fadeFrom = now;
             }
+            sendIpc({ t: 'pipbusy' });
             target = [tw, th];
             W = canvas.width = tw;
             H = canvas.height = th;
             ctx.imageSmoothingQuality = 'high';
             settled = false;
-            sendIpc({ t: 'pipsettled' });
+            window.clearTimeout(settleTimer);
+            const emitSettled = (): void => {
+              if (stopped) return;
+              window.clearTimeout(settleTimer);
+              settleTimer = 0;
+              sendIpc({ t: 'pipsettled' });
+            };
+            v.addEventListener('resize', emitSettled, { once: true });
+            settleTimer = window.setTimeout(() => {
+              v.removeEventListener('resize', emitSettled);
+              emitSettled();
+            }, 150);
           }
         }
       }
@@ -660,11 +733,13 @@ interface TikTokPostInfo {
 
     v.addEventListener('pause', () => {
       if (v.__rdSyncingPlay || !document.pictureInPictureElement) return;
+      window.__rdUserPaused = true;
       sound = postSound();
       if (sound) sound.pause();
     });
     v.addEventListener('play', () => {
       if (v.__rdSyncingPlay) return;
+      window.__rdUserPaused = false;
       if (sound) sound.play().catch(() => {});
       sound = null;
     });
@@ -680,10 +755,13 @@ interface TikTokPostInfo {
     });
 
     const cleanup = (): void => {
+      if (stopped) return;
       stopped = true;
+      sound = null;
       watchFrames(null);
       cancelAnimationFrame(raf);
       window.clearTimeout(timer);
+      window.clearTimeout(settleTimer);
       if (v.srcObject instanceof MediaStream) {
         v.srcObject.getTracks().forEach((t) => t.stop());
       }
@@ -696,7 +774,9 @@ interface TikTokPostInfo {
         window.__rdPhotoPipMirror = null;
         window.__rdPipWindow = null;
       }
+      if (activeCleanup === cleanup) activeCleanup = null;
     };
+    activeCleanup = cleanup;
     v.addEventListener('leavepictureinpicture', cleanup, { once: true });
     try {
       await v.play();
@@ -704,6 +784,8 @@ interface TikTokPostInfo {
     } catch (e) {
       cleanup();
       throw e;
+    } finally {
+      photoPipOpening = false;
     }
     if (window.__rdBindPipButtons) window.__rdBindPipButtons();
     return 'ok';
@@ -721,9 +803,17 @@ interface TikTokPostInfo {
 
   let switching = false;
   let failures = 0;
-  window.setInterval(() => {
+  let pipWatchTimer = 0;
+  const checkPipWatchdog = (): void => {
     const p = getPipVideo();
-    if (!p || switching) return;
+    if (!p) {
+      if (pipWatchTimer) {
+        window.clearInterval(pipWatchTimer);
+        pipWatchTimer = 0;
+      }
+      return;
+    }
+    if (switching) return;
     if (p.__rdMirror) {
       if (performance.now() - (p.__rdLastFrame || 0) > 1500 && p.__rdKick) p.__rdKick();
       return;
@@ -750,11 +840,27 @@ interface TikTokPostInfo {
       .finally(() => {
         switching = false;
       });
-  }, 250);
+  };
   document.addEventListener(
     'enterpictureinpicture',
     (e) => {
       if (e.target instanceof HTMLVideoElement && e.target.__rdMirror) failures = 0;
+      if (!pipWatchTimer) pipWatchTimer = window.setInterval(checkPipWatchdog, 250);
+    },
+    true,
+  );
+  document.addEventListener(
+    'leavepictureinpicture',
+    () => {
+      window.setTimeout(() => {
+        if (!document.pictureInPictureElement) {
+          failures = 0;
+          if (pipWatchTimer) {
+            window.clearInterval(pipWatchTimer);
+            pipWatchTimer = 0;
+          }
+        }
+      }, 0);
     },
     true,
   );
@@ -790,7 +896,20 @@ interface TikTokPostInfo {
     },
     onStart() {
       trackDirection();
-      window.setInterval(skipTikTokAd, 400);
+      let adTimer = 0;
+      const scheduleSkip = (): void => {
+        if (adTimer) return;
+        adTimer = window.setTimeout(() => {
+          adTimer = 0;
+          skipTikTokAd();
+        }, 180);
+      };
+      new MutationObserver(scheduleSkip).observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+      window.setInterval(skipTikTokAd, 1500);
     },
   });
 })();

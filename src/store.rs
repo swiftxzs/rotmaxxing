@@ -70,10 +70,10 @@ pub struct JsonFile {
 impl JsonFile {
     pub fn load(path: PathBuf, defaults: Value) -> Self {
         let mut data = defaults;
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(v) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
-                merge(&mut data, &v);
-            }
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && let Ok(v) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}'))
+        {
+            merge(&mut data, &v);
         }
         Self { path, data, dirty: false }
     }
@@ -84,13 +84,15 @@ impl JsonFile {
         if !self.dirty {
             return;
         }
-        self.dirty = false;
+        let Ok(bytes) = serde_json::to_vec_pretty(&self.data) else {
+            return;
+        };
         if let Some(dir) = self.path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = self.path.with_extension("tmp");
-        if std::fs::write(&tmp, serde_json::to_vec_pretty(&self.data).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.path);
+        if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &self.path).is_ok() {
+            self.dirty = false;
         }
     }
     pub fn get(&self, path: &str) -> &Value {
@@ -111,6 +113,14 @@ impl JsonFile {
 pub fn config_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     base.join("RotMaxxing")
+}
+
+pub fn profile_config_dir(profile: &str) -> PathBuf {
+    if profile.is_empty() || profile == "default" {
+        config_dir()
+    } else {
+        config_dir().join("profiles").join(profile)
+    }
 }
 
 pub fn data_dir() -> PathBuf {

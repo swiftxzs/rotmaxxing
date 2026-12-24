@@ -80,12 +80,12 @@ fn new_id() -> String {
 impl Downloads {
     /// Remove any leftover temporary cookie files (called on startup and shutdown).
     pub fn sweep_temp_cookies(&self) {
-        if let Some(tmp_dir) = self.bin_dir.parent().map(|p| p.join("tmp")) {
-            if let Ok(entries) = std::fs::read_dir(&tmp_dir) {
-                for entry in entries.flatten() {
-                    if entry.file_name().to_string_lossy().starts_with("cookies-") {
-                        wipe_and_remove(&entry.path());
-                    }
+        if let Some(tmp_dir) = self.bin_dir.parent().map(|p| p.join("tmp"))
+            && let Ok(entries) = std::fs::read_dir(&tmp_dir)
+        {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with("cookies-") {
+                    wipe_and_remove(&entry.path());
                 }
             }
         }
@@ -212,7 +212,7 @@ impl Downloads {
                         // The sites sometimes refuse yt-dlp's requests when they carry
                         // the app's cookies (Instagram 401, TikTok 403) while serving
                         // the same public post without them.
-                        Err(e) if had_cookies && (e.contains("HTTP Error 401") || e.contains("HTTP Error 403")) => {
+                        Err(e) if had_cookies && !me.is_cancelled(&job.0) && (e.contains("HTTP Error 401") || e.contains("HTTP Error 403")) => {
                             me.update(&job.0, |it| it.percent = 0.0);
                             me.run(&job.0, &job.1, None, &dir, &custom, job.5)
                                 .map_err(|e2| if e2.contains("HTTP Error 40") || e2.to_ascii_lowercase().contains("login") { format!("{e2} (the site refused this download, signed in or not)") } else { e2 })
@@ -227,19 +227,19 @@ impl Downloads {
                     g.running -= 1;
                     g.procs.remove(&job.0);
                     g.cancels.remove(&job.0);
-                    if let Some(it) = g.items.iter_mut().find(|i| i.id == job.0) {
-                        if it.status == "running" {
-                            match result {
-                                Ok(()) => {
-                                    it.status = "done".into();
-                                    it.percent = 100.0;
-                                    // Signed CDN URLs expire and bloat downloads.json / IPC.
-                                    it.media.clear();
-                                }
-                                Err(e) => {
-                                    it.status = "error".into();
-                                    it.error = e;
-                                }
+                    if let Some(it) = g.items.iter_mut().find(|i| i.id == job.0)
+                        && it.status == "running"
+                    {
+                        match result {
+                            Ok(()) => {
+                                it.status = "done".into();
+                                it.percent = 100.0;
+                                // Signed CDN URLs expire and bloat downloads.json / IPC.
+                                it.media.clear();
+                            }
+                            Err(e) => {
+                                it.status = "error".into();
+                                it.error = e;
                             }
                         }
                     }
@@ -248,6 +248,16 @@ impl Downloads {
                 me.pump(dir, custom);
             });
         }
+    }
+
+    fn is_cancelled(&self, id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .items
+            .iter()
+            .find(|it| it.id == id)
+            .is_none_or(|it| it.status != "running")
     }
 
     fn update(&self, id: &str, f: impl FnOnce(&mut Item)) {
@@ -260,13 +270,17 @@ impl Downloads {
     fn run_pictures(&self, id: &str, page_url: &str, media: &[String], name: &str, dir: &Path) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let stem = safe_name(name);
-        let referer = page_url.split('/').take(3).collect::<Vec<_>>().join("/") + "/";
+        let referer = if crate::platforms::is_web(page_url) {
+            Some(page_url.split('/').take(3).collect::<Vec<_>>().join("/") + "/")
+        } else {
+            None
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.inner.lock().unwrap().cancels.insert(id.to_string(), cancel.clone());
         let mut saved = 0;
         let mut last_err = String::new();
         for (i, url) in media.iter().enumerate() {
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) || self.is_cancelled(id) {
                 return Err("Cancelled".into());
             }
             if !url.starts_with("https://") {
@@ -274,15 +288,16 @@ impl Downloads {
             }
             let file = if media.len() == 1 { format!("{stem}.{}", ext_of(url)) } else { format!("{stem} ({}).{}", i + 1, ext_of(url)) };
             let dest = unique_path(&dir.join(file));
+            let hdrs: Vec<(&str, &str)> = referer.as_deref().map(|r| vec![("Referer", r)]).unwrap_or_default();
             let res = crate::http::download_file(
                 url,
                 &dest,
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                &[("Referer", &referer)],
+                &hdrs,
                 Some(&cancel),
                 |_, _| {},
             );
-            if cancel.load(Ordering::Relaxed) || self.inner.lock().unwrap().items.iter().any(|it| it.id == id && it.status != "running") {
+            if cancel.load(Ordering::Relaxed) || self.is_cancelled(id) {
                 let _ = std::fs::remove_file(&dest);
                 return Err("Cancelled".into());
             }
@@ -326,7 +341,13 @@ impl Downloads {
     }
 
     fn run(&self, id: &str, url: &str, cookies: Option<String>, dir: &Path, custom: &str, audio_only: bool) -> Result<(), String> {
+        if self.is_cancelled(id) {
+            return Err("Cancelled".into());
+        }
         let bin = self.ytdlp_or_fetch(id, custom)?;
+        if self.is_cancelled(id) {
+            return Err("Cancelled".into());
+        }
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let cookie_file = match cookies {
             Some(text) => {
@@ -362,7 +383,17 @@ impl Downloads {
         let mut child = cmd.spawn().map_err(|e| format!("Couldn't start yt-dlp: {e}"))?;
         let stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
-        self.inner.lock().unwrap().procs.insert(id.to_string(), child);
+        {
+            let mut g = self.inner.lock().unwrap();
+            let still_running = g.items.iter().any(|it| it.id == id && it.status == "running");
+            if !still_running {
+                let _ = child.kill();
+                drop(g);
+                let _ = child.wait();
+                return Err("Cancelled".into());
+            }
+            g.procs.insert(id.to_string(), child);
+        }
 
         let err_thread = std::thread::spawn(move || {
             let mut s = String::new();
@@ -390,17 +421,22 @@ impl Downloads {
             }
         }
         let err = err_thread.join().unwrap_or_default();
-        let status = {
-            let mut g = self.inner.lock().unwrap();
-            g.procs.remove(id).map(|mut c| c.wait())
-        };
+        // Drop the mutex before blocking on Child::wait() so the UI thread never freezes.
+        let child = self.inner.lock().unwrap().procs.remove(id);
+        let status = child.map(|mut c| c.wait());
         match status {
             Some(Ok(s)) if s.success() => Ok(()),
-            Some(Ok(s)) => Err(if err.is_empty() {
-                format!("yt-dlp exited with code {}", s.code().unwrap_or(-1))
-            } else {
-                err.trim_start_matches("ERROR:").trim().to_string()
-            }),
+            Some(Ok(s)) => {
+                let mut msg = if err.is_empty() {
+                    format!("yt-dlp exited with code {}", s.code().unwrap_or(-1))
+                } else {
+                    err.trim_start_matches("ERROR:").trim().to_string()
+                };
+                if audio_only && (msg.to_ascii_lowercase().contains("ffmpeg") || msg.to_ascii_lowercase().contains("ffprobe")) {
+                    msg.push_str(" (install ffmpeg on PATH for MP3 conversion)");
+                }
+                Err(msg)
+            }
             _ => Err("yt-dlp stopped unexpectedly".into()),
         }
     }
@@ -416,10 +452,10 @@ impl Downloads {
                 continue;
             }
             let out = Command::new(c).arg("--version").creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).output();
-            if let Ok(o) = out {
-                if o.status.success() {
-                    return Some(Ytdlp { path: c.to_string(), version: String::from_utf8_lossy(&o.stdout).trim().to_string() });
-                }
+            if let Ok(o) = out
+                && o.status.success()
+            {
+                return Some(Ytdlp { path: c.to_string(), version: String::from_utf8_lossy(&o.stdout).trim().to_string() });
             }
         }
         None
@@ -497,6 +533,52 @@ fn unique_path(path: &Path) -> PathBuf {
     (2..).map(|n| path.with_file_name(format!("{stem} [{n}].{ext}"))).find(|p| !p.exists()).unwrap()
 }
 
+fn wipe_and_remove(path: &Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let len = (meta.len() as usize).min(2 * 1024 * 1024);
+        if len > 0 {
+            let _ = std::fs::write(path, vec![0u8; len]);
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+struct TempFile(Option<PathBuf>);
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            wipe_and_remove(p);
+        }
+    }
+}
+
+/// Netscape cookies.txt for yt-dlp.
+pub fn cookies_txt(cookies: &[wry::cookie::Cookie<'static>]) -> Option<String> {
+    if cookies.is_empty() {
+        return None;
+    }
+    let mut out = String::from("# Netscape HTTP Cookie File\n");
+    for c in cookies {
+        let domain = c.domain().unwrap_or("");
+        if domain.is_empty() {
+            continue;
+        }
+        let sub = domain.starts_with('.');
+        let expires = c.expires_datetime().map(|d| d.unix_timestamp().max(0)).unwrap_or(0);
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            domain,
+            if sub { "TRUE" } else { "FALSE" },
+            c.path().unwrap_or("/"),
+            if c.secure().unwrap_or(false) { "TRUE" } else { "FALSE" },
+            expires,
+            c.name(),
+            c.value()
+        ));
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,50 +626,4 @@ mod tests {
         assert!(!c1.exists(), "sweep_temp_cookies must remove new cookies-*.txt");
         let _ = std::fs::remove_dir_all(&base);
     }
-}
-
-fn wipe_and_remove(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let len = (meta.len() as usize).min(2 * 1024 * 1024);
-        if len > 0 {
-            let _ = std::fs::write(path, vec![0u8; len]);
-        }
-    }
-    let _ = std::fs::remove_file(path);
-}
-
-struct TempFile(Option<PathBuf>);
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        if let Some(p) = &self.0 {
-            wipe_and_remove(p);
-        }
-    }
-}
-
-/// Netscape cookies.txt for yt-dlp.
-pub fn cookies_txt(cookies: &[wry::cookie::Cookie<'static>]) -> Option<String> {
-    if cookies.is_empty() {
-        return None;
-    }
-    let mut out = String::from("# Netscape HTTP Cookie File\n");
-    for c in cookies {
-        let domain = c.domain().unwrap_or("");
-        if domain.is_empty() {
-            continue;
-        }
-        let sub = domain.starts_with('.');
-        let expires = c.expires_datetime().map(|d| d.unix_timestamp().max(0)).unwrap_or(0);
-        out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-            domain,
-            if sub { "TRUE" } else { "FALSE" },
-            c.path().unwrap_or("/"),
-            if c.secure().unwrap_or(false) { "TRUE" } else { "FALSE" },
-            expires,
-            c.name(),
-            c.value()
-        ));
-    }
-    Some(out)
 }

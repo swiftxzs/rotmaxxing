@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     runs-on: windows-latest
@@ -22,11 +29,18 @@ jobs:
       - name: Typecheck UI scripts
         working-directory: ui
         run: npm run typecheck
-      - name: Build UI bundles
+      - name: Build & verify UI bundles
         working-directory: ui
-        run: npm run build
+        run: |
+          npm run build
+          node --check dist/tiktok.js
+          node --check dist/instagram.js
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
       - name: Run tests
         run: cargo test --release
       - name: Build release binary

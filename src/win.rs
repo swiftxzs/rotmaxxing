@@ -163,29 +163,44 @@ pub fn set_dark_titlebar(hwnd: isize) {
     }
     let on: i32 = 1;
     unsafe {
-        // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 2004+ / Win11), 19 = older Win10
-        let _ = DwmSetWindowAttribute(HWND(hwnd as _), 20, &on as *const i32 as *const _, 4);
-        let _ = DwmSetWindowAttribute(HWND(hwnd as _), 19, &on as *const i32 as *const _, 4);
+        // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 2004+ / Win11); fall back to 19 on older Win10.
+        if DwmSetWindowAttribute(HWND(hwnd as _), 20, &on as *const i32 as *const _, 4) != 0 {
+            let _ = DwmSetWindowAttribute(HWND(hwnd as _), 19, &on as *const i32 as *const _, 4);
+        }
     }
+}
+
+/// True if the given screen rectangle intersects at least one connected monitor.
+pub fn rect_on_any_monitor(x: i32, y: i32, w: i32, h: i32) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
+    let r = RECT { left: x, top: y, right: x + w.max(1), bottom: y + h.max(1) };
+    unsafe { !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid() }
 }
 
 /// Ensure only one instance per profile runs. Returns `Some(handle)` if this
 /// is the first instance, or `None` after focusing the existing window.
 pub fn acquire_single_instance(profile: &str) -> Option<isize> {
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::core::w;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, LPARAM, WPARAM};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        FindWindowW, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
     let name = HSTRING::from(format!("Local\\RotMaxxing.SingleInstance.{profile}"));
     unsafe {
         let Ok(h) = CreateMutexW(None, false, &name) else { return Some(0) };
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(existing) = FindWindowW(None, &HSTRING::from("RotMaxxing")) {
-                if !existing.is_invalid() {
-                    let _ = ShowWindow(existing, SW_RESTORE);
-                    let _ = SetForegroundWindow(existing);
-                }
+            let helper_title = HSTRING::from(format!("RotMaxxingHelper_{profile}"));
+            if let Ok(helper) = FindWindowW(w!("RotMaxxingHelperWnd"), &helper_title)
+                && !helper.is_invalid()
+            {
+                let _ = PostMessageW(Some(helper), WM_RESTORE_INSTANCE, WPARAM(0), LPARAM(0));
+            } else if let Ok(existing) = FindWindowW(None, &HSTRING::from("RotMaxxing"))
+                && !existing.is_invalid()
+            {
+                let _ = ShowWindow(existing, SW_RESTORE);
+                let _ = SetForegroundWindow(existing);
             }
             let _ = windows::Win32::Foundation::CloseHandle(h);
             return None;
@@ -216,21 +231,25 @@ pub fn clipboard_seq() -> u32 {
 /// (`Ctrl+Alt+Right` Next, `Ctrl+Alt+Left` Prev, `Ctrl+Alt+P` Play/Pause,
 /// `Ctrl+Alt+L` Like) on a dedicated hidden Win32 helper window.
 static HELPER_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static DESIRED_HOTKEYS: AtomicBool = AtomicBool::new(false);
 static HELPER_CB: std::sync::OnceLock<Box<dyn Fn(&'static str) + Send + Sync>> = std::sync::OnceLock::new();
 
 const WM_TRAY_CB: u32 = 0x8000 + 42;
 const WM_SET_TRAY: u32 = 0x8000 + 43;
 const WM_SET_HOTKEYS: u32 = 0x8000 + 44;
+const WM_RESTORE_INSTANCE: u32 = 0x8000 + 45;
 
-pub fn init_helper(cb: impl Fn(&'static str) + Send + Sync + 'static) {
+pub fn init_helper(profile: String, initial_hotkeys: bool, cb: impl Fn(&'static str) + Send + Sync + 'static) {
+    DESIRED_HOTKEYS.store(initial_hotkeys, Ordering::SeqCst);
     if HELPER_CB.set(Box::new(cb)).is_err() {
         return;
     }
-    std::thread::spawn(|| unsafe {
-        use windows::core::{w, PCWSTR};
+    std::thread::spawn(move || unsafe {
+        use windows::core::w;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DispatchMessageW, GetMessageW, RegisterClassW, TranslateMessage,
+            CreateWindowExW, DispatchMessageW, GetMessageW, PostMessageW, RegisterClassW, TranslateMessage,
             MSG, WNDCLASSW,
         };
         let Ok(hinst) = GetModuleHandleW(None) else { return };
@@ -242,10 +261,14 @@ pub fn init_helper(cb: impl Fn(&'static str) + Send + Sync + 'static) {
             ..Default::default()
         };
         RegisterClassW(&wc);
-        let Ok(hwnd) = CreateWindowExW(Default::default(), cls, PCWSTR::null(), Default::default(), 0, 0, 0, 0, None, None, Some(hinst.into()), None) else {
+        let title = HSTRING::from(format!("RotMaxxingHelper_{profile}"));
+        let Ok(hwnd) = CreateWindowExW(Default::default(), cls, &title, Default::default(), 0, 0, 0, 0, None, None, Some(hinst.into()), None) else {
             return;
         };
         HELPER_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        if DESIRED_HOTKEYS.load(Ordering::SeqCst) {
+            let _ = PostMessageW(Some(hwnd), WM_SET_HOTKEYS, WPARAM(1), LPARAM(0));
+        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
@@ -266,9 +289,31 @@ pub fn set_tray_icon(main_hwnd: isize, show: bool) {
     }
 }
 
+/// Synchronously remove the tray icon on shutdown so Explorer never keeps a ghost icon.
+pub fn remove_tray_icon_sync() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG};
+    let h = HELPER_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            let mut res = 0usize;
+            let _ = SendMessageTimeoutW(
+                HWND(h as _),
+                WM_SET_TRAY,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                500,
+                Some(&mut res),
+            );
+        }
+    }
+}
+
 pub fn set_global_hotkeys(on: bool) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+    DESIRED_HOTKEYS.store(on, Ordering::SeqCst);
     let h = HELPER_HWND.load(Ordering::SeqCst);
     if h != 0 {
         unsafe {
@@ -292,7 +337,7 @@ unsafe extern "system" fn helper_wnd_proc(
         Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, GetSystemMetrics, LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTCOLOR,
+        DefWindowProcW, GetSystemMetrics, LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED,
         SM_CXSMICON, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
     };
     match msg {
@@ -310,7 +355,7 @@ unsafe extern "system" fn helper_wnd_proc(
                 if show {
                     if let Ok(m) = GetModuleHandleW(None) {
                         let cx = GetSystemMetrics(SM_CXSMICON);
-                        if let Ok(h) = LoadImageW(Some(m.into()), windows::core::PCWSTR(1 as _), IMAGE_ICON, cx, cx, LR_DEFAULTCOLOR) {
+                        if let Ok(h) = LoadImageW(Some(m.into()), windows::core::PCWSTR(1 as _), IMAGE_ICON, cx, cx, LR_DEFAULTCOLOR | LR_SHARED) {
                             nid.hIcon = HICON(h.0);
                         }
                     }
@@ -326,10 +371,16 @@ unsafe extern "system" fn helper_wnd_proc(
         }
         WM_TRAY_CB => {
             let ev = (lparam.0 & 0xFFFF) as u32;
-            if ev == WM_LBUTTONUP || ev == WM_RBUTTONUP {
-                if let Some(cb) = HELPER_CB.get() {
-                    cb("tray_restore");
-                }
+            if (ev == WM_LBUTTONUP || ev == WM_RBUTTONUP)
+                && let Some(cb) = HELPER_CB.get()
+            {
+                cb("tray_restore");
+            }
+            LRESULT(0)
+        }
+        WM_RESTORE_INSTANCE => {
+            if let Some(cb) = HELPER_CB.get() {
+                cb("tray_restore");
             }
             LRESULT(0)
         }
@@ -371,13 +422,13 @@ pub fn pick_folder(owner: isize, start: &str) -> Option<String> {
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let opts = dlg.GetOptions().ok()?;
         dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
-        if !start.is_empty() {
-            if let Ok(item) = windows::Win32::UI::Shell::SHCreateItemFromParsingName::<_, _, windows::Win32::UI::Shell::IShellItem>(
+        if !start.is_empty()
+            && let Ok(item) = windows::Win32::UI::Shell::SHCreateItemFromParsingName::<_, _, windows::Win32::UI::Shell::IShellItem>(
                 &HSTRING::from(start),
                 None,
-            ) {
-                let _ = dlg.SetFolder(&item);
-            }
+            )
+        {
+            let _ = dlg.SetFolder(&item);
         }
         dlg.Show(Some(HWND(owner as _))).ok()?;
         let item = dlg.GetResult().ok()?;
@@ -512,6 +563,15 @@ pub fn pip_hwnd() -> isize {
     PIP_HWND_FAST.load(Ordering::Relaxed)
 }
 
+/// Clear the tracked PiP HWND once the window has been destroyed.
+pub fn clear_pip_hwnd() {
+    PIP_HWND_FAST.store(0, Ordering::Relaxed);
+    if let Ok(mut p) = PIP.lock() {
+        p.hwnd = 0;
+        p.sizing = false;
+    }
+}
+
 /// The page finished changing the picture's shape. The browser kept the
 /// window's height while it followed (so it may have grown or shrunk); once
 /// everything has stood still for a moment the window is scaled back to the
@@ -522,6 +582,7 @@ pub fn pip_settled() {
     let run = PIP_FIT.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
         use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER};
         std::thread::sleep(std::time::Duration::from_millis(30));
         let stop = || PIP_FIT.load(Ordering::SeqCst) != run || PIP_BUSY.load(Ordering::SeqCst) || mouse_down();
@@ -549,7 +610,18 @@ pub fn pip_settled() {
         drop(p);
         let from = (r.left as f64, r.top as f64, w, h);
         let (tw, th) = (w * k, h * k);
-        let to = (if right { corner.0 as f64 - tw } else { corner.0 as f64 }, if bottom { corner.1 as f64 - th } else { corner.1 as f64 }, tw, th);
+        let mut tx = if right { corner.0 as f64 - tw } else { corner.0 as f64 };
+        let mut ty = if bottom { corner.1 as f64 - th } else { corner.1 as f64 };
+        // Clamp target rect to the monitor work area so aspect changes near edges stay on-screen.
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) }.as_bool() {
+            let work = mi.rcWork;
+            let max_x = (work.right as f64 - tw).max(work.left as f64);
+            let max_y = (work.bottom as f64 - th).max(work.top as f64);
+            tx = tx.clamp(work.left as f64, max_x);
+            ty = ty.clamp(work.top as f64, max_y);
+        }
+        let to = (tx, ty, tw, th);
         if (k - 1.0).abs() < 0.04 && (to.0 - from.0).abs() < 4.0 && (to.1 - from.1).abs() < 4.0 {
             return;
         }
@@ -570,9 +642,13 @@ pub fn pip_settled() {
             let lerp = |a: f64, b: f64| a + (b - a) * e;
             let (x, y, cw, ch) = (lerp(from.0, to.0), lerp(from.1, to.1), lerp(from.2, to.2), lerp(from.3, to.3));
             let (xi, yi, wi, hi) = (x.round() as i32, y.round() as i32, cw.round() as i32, ch.round() as i32);
-            let _ = unsafe {
+            if unsafe {
                 SetWindowPos(hwnd, None, xi, yi, wi, hi, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
-            };
+            }
+            .is_err()
+            {
+                return;
+            }
             crate::pip_overlay::sync_pos_now(RECT { left: xi, top: yi, right: xi + wi, bottom: yi + hi }, dpi as u32);
             if e >= 1.0 {
                 return;

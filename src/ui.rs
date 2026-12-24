@@ -324,8 +324,10 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>) -> 
         draw_settings(ctx, state, snap, &mut cmds);
     }
 
-    // ---- Toast pill ---------------------------------------------------------
-    if let Some((msg, _)) = &state.toast {
+    // ---- Toast pill (floating on Settings/Downloads; site pages render it inside the dock) ----
+    if !is_site
+        && let Some((msg, _)) = &state.toast
+    {
         egui::Area::new(egui::Id::new("toast"))
             .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -(DOCK_HEIGHT as f32 + 12.0)))
             .order(egui::Order::Foreground)
@@ -405,10 +407,10 @@ fn draw_dock(
                                 cmds.push(UiCmd::Show(id));
                             }
                         }
-                        if win_w > 840.0 {
-                            if dock_site_pill(ui, "Split", snap.split_view, accent, fg, muted, surface2) {
-                                cmds.push(UiCmd::ToggleSplit);
-                            }
+                        if win_w > 840.0
+                            && dock_site_pill(ui, "Split", snap.split_view, accent, fg, muted, surface2)
+                        {
+                            cmds.push(UiCmd::ToggleSplit);
                         }
                     });
 
@@ -470,51 +472,84 @@ fn draw_dock(
                 if snap.update.is_some() { right_w += 116.0; }
                 let addr_w = (ui.available_width() - right_w).max(130.0);
 
-                // Address / Search pill
-                Frame::new()
-                    .fill(surface)
-                    .stroke(Stroke::new(1.0_f32, if state.address_editing { accent } else { border }))
-                    .corner_radius(CornerRadius::same(15))
-                    .inner_margin(Margin::symmetric(10, 5))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (sr, _) = ui.allocate_exact_size(Vec2::new(13.0, 13.0), Sense::hover());
-                            paint_icon(ui.painter(), sr.center(), Icon::Search, if state.address_editing { accent } else { muted });
-                            ui.add_space(2.0);
-                            let hint = if is_site {
-                                format!(
-                                    "Search {}, @username, or paste a link",
-                                    if snap.page == "tiktok" { "TikTok" } else { "Instagram" }
-                                )
-                            } else {
-                                "Search, @username, or paste a link".to_string()
-                            };
-                            let te = TextEdit::singleline(&mut state.address)
-                                .hint_text(RichText::new(hint).size(12.0).color(muted))
-                                .font(FontId::proportional(12.0))
-                                .text_color(fg)
-                                .frame(false)
-                                .desired_width((addr_w - 38.0).max(80.0));
-                            let mut out = te.show(ui);
-                            let resp = out.response;
-                            if state.focus_address {
-                                resp.request_focus();
-                                let len = state.address.chars().count();
-                                out.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                                    egui::text::CCursor::new(0),
-                                    egui::text::CCursor::new(len),
-                                )));
-                                out.state.store(ui.ctx(), resp.id);
-                                state.focus_address = false;
-                                state.address_editing = true;
-                            } else {
-                                state.address_editing = resp.has_focus();
-                            }
-                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                cmds.push(UiCmd::Go(state.address.clone()));
-                            }
+                // Address / Search pill — transiently shows toast on site pages so WebView2 never occludes it.
+                let inline_toast = if is_site && !state.address_editing && !state.focus_address {
+                    state.toast.as_ref().map(|(m, _)| m.clone())
+                } else {
+                    None
+                };
+                if let Some(msg) = inline_toast {
+                    Frame::new()
+                        .fill(surface2)
+                        .stroke(Stroke::new(1.0_f32, accent.gamma_multiply(0.55)))
+                        .corner_radius(CornerRadius::same(15))
+                        .inner_margin(Margin::symmetric(10, 5))
+                        .show(ui, |ui| {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new((addr_w - 20.0).max(110.0), 18.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    let (dot_r, _) = ui.allocate_exact_size(Vec2::new(7.0, 7.0), Sense::hover());
+                                    ui.painter().circle_filled(dot_r.center(), 3.2, accent);
+                                    ui.add_space(4.0);
+                                    let lbl = ui.add(
+                                        egui::Label::new(RichText::new(msg).size(12.0).color(fg))
+                                            .truncate()
+                                            .sense(Sense::click()),
+                                    );
+                                    if lbl.clicked() {
+                                        state.toast = None;
+                                        ui.ctx().request_repaint();
+                                    }
+                                },
+                            );
                         });
-                    });
+                } else {
+                    Frame::new()
+                        .fill(surface)
+                        .stroke(Stroke::new(1.0_f32, if state.address_editing { accent } else { border }))
+                        .corner_radius(CornerRadius::same(15))
+                        .inner_margin(Margin::symmetric(10, 5))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (sr, _) = ui.allocate_exact_size(Vec2::new(13.0, 13.0), Sense::hover());
+                                paint_icon(ui.painter(), sr.center(), Icon::Search, if state.address_editing { accent } else { muted });
+                                ui.add_space(2.0);
+                                let hint = if is_site {
+                                    format!(
+                                        "Search {}, @username, or paste a link",
+                                        if snap.page == "tiktok" { "TikTok" } else { "Instagram" }
+                                    )
+                                } else {
+                                    "Search, @username, or paste a link".to_string()
+                                };
+                                let te = TextEdit::singleline(&mut state.address)
+                                    .hint_text(RichText::new(hint).size(12.0).color(muted))
+                                    .font(FontId::proportional(12.0))
+                                    .text_color(fg)
+                                    .frame(false)
+                                    .desired_width((addr_w - 38.0).max(80.0));
+                                let mut out = te.show(ui);
+                                let resp = out.response;
+                                if state.focus_address {
+                                    resp.request_focus();
+                                    let len = state.address.chars().count();
+                                    out.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                        egui::text::CCursor::new(0),
+                                        egui::text::CCursor::new(len),
+                                    )));
+                                    out.state.store(ui.ctx(), resp.id);
+                                    state.focus_address = false;
+                                    state.address_editing = true;
+                                } else {
+                                    state.address_editing = resp.has_focus();
+                                }
+                                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                    cmds.push(UiCmd::Go(state.address.clone()));
+                                }
+                            });
+                        });
+                }
 
                 // Speed pill
                 if win_w > 1100.0 && is_site {
@@ -538,10 +573,10 @@ fn draw_dock(
                 }
 
                 // Always-on-top pin icon
-                if win_w > 1100.0 {
-                    if dock_icon_btn(ui, Icon::Pin, "Always on top (Ctrl+Shift+T)", true, fg, muted, surface2, snap.always_on_top, accent) {
-                        cmds.push(UiCmd::ToggleTopmost);
-                    }
+                if win_w > 1100.0
+                    && dock_icon_btn(ui, Icon::Pin, "Always on top (Ctrl+Shift+T)", true, fg, muted, surface2, snap.always_on_top, accent)
+                {
+                    cmds.push(UiCmd::ToggleTopmost);
                 }
 
                 if dock_icon_btn(ui, Icon::Download, "Download this post (Ctrl+D)", is_site, fg, muted, surface2, false, accent) {
@@ -767,9 +802,14 @@ fn draw_downloads(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_
                             let resp = styled_input(ui, &mut state.dl_input, "Paste a TikTok or Instagram link…", w, false);
                             ui.add_space(4.0);
                             let mode = if state.dl_audio_only { "mp3" } else { "video" };
+                            let mut mode_changed = false;
                             segmented_pill(ui, mode, &[("video", "Video"), ("mp3", "MP3")], |v| {
                                 state.dl_audio_only = v == "mp3";
+                                mode_changed = true;
                             });
+                            if mode_changed {
+                                ui.ctx().request_repaint();
+                            }
                             ui.add_space(4.0);
                             let submit = primary_btn(ui, "Download").clicked()
                                 || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -839,6 +879,7 @@ fn draw_downloads(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_
                                 .min_size(Vec2::new(0.0, 24.0));
                                 if ui.add(btn).clicked() {
                                     state.dl_filter = f;
+                                    ui.ctx().request_repaint();
                                 }
                             }
                         });
@@ -934,12 +975,17 @@ fn draw_download_item(ui: &mut Ui, item: &Item, cmds: &mut Vec<UiCmd>) {
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
+            let total_w = ui.available_width();
+            let btn_reserve = if item.status == "done" { 126.0 } else { 84.0 };
+            let text_w = (total_w - btn_reserve - 44.0).max(140.0);
             ui.horizontal(|ui| {
                 platform_badge(ui, is_ig);
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
+                    ui.set_min_width(text_w);
+                    ui.set_max_width(text_w);
                     let title = if item.title.is_empty() { &item.url } else { &item.title };
-                    ui.label(sb(title, 13.0, TEXT));
+                    ui.add(egui::Label::new(sb(title, 13.0, TEXT)).truncate());
                     ui.add_space(2.0);
                     let (meta, col) = match item.status.as_str() {
                         "running" => {
@@ -967,11 +1013,7 @@ fn draw_download_item(ui: &mut Ui, item: &Item, cmds: &mut Vec<UiCmd>) {
                         }
                         _ => (if item.error.is_empty() { "Download failed".into() } else { item.error.clone() }, DANGER),
                     };
-                    ui.label(mono(meta, 11.5, col));
-                    if item.status == "running" || item.status == "queued" {
-                        ui.add_space(6.0);
-                        progress_bar(ui, (item.percent as f32 / 100.0).clamp(0.0, 1.0), ACCENT);
-                    }
+                    ui.add(egui::Label::new(mono(meta, 11.5, col)).wrap());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     match item.status.as_str() {
@@ -993,6 +1035,10 @@ fn draw_download_item(ui: &mut Ui, item: &Item, cmds: &mut Vec<UiCmd>) {
                     }
                 });
             });
+            if item.status == "running" || item.status == "queued" {
+                ui.add_space(8.0);
+                progress_bar(ui, (item.percent as f32 / 100.0).clamp(0.0, 1.0), ACCENT);
+            }
         });
 }
 
@@ -1072,6 +1118,7 @@ fn draw_settings(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>
                     if rail_nav_btn(ui, tab.icon(), tab.label(), badge.as_ref().map(|(s, c)| (s.as_str(), *c)), selected) {
                         state.settings_query.clear();
                         state.settings_tab = tab;
+                        ui.ctx().request_repaint();
                     }
                     ui.add_space(3.0);
                 }
@@ -1117,6 +1164,7 @@ fn draw_settings(ctx: &egui::Context, state: &mut UiState, snap: &UiSnapshot<'_>
                                 if ui.add(b).clicked() {
                                     state.settings_query.clear();
                                     state.settings_tab = tab;
+                                    ui.ctx().request_repaint();
                                 }
                             }
                         });
@@ -1171,7 +1219,7 @@ fn rail_nav_btn(
     let icon_col = if selected { ACCENT } else if resp.hovered() { TEXT } else { MUTED };
     paint_icon(p, Pos2::new(rect.left() + 18.0, rect.center().y), icon, icon_col);
 
-    let text_col = if selected { TEXT } else if resp.hovered() { TEXT } else { TEXT_SUB };
+    let text_col = if selected || resp.hovered() { TEXT } else { TEXT_SUB };
     p.text(
         Pos2::new(rect.left() + 34.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -1314,27 +1362,27 @@ fn draw_tab_filters(ui: &mut Ui, state: &mut UiState, snap: &UiSnapshot<'_>, cmd
             ui,
             "Hide sponsored posts",
             Some("Scrubs sponsored items from TikTok feed JSON and hides ad posts in DOM"),
-            snap.settings["filters"]["hideSponsored"].as_bool().unwrap_or(false),
+            snap.settings["filters"]["hideSponsored"].as_bool().unwrap_or(true),
             |b| cmds.push(UiCmd::SetSetting(json!({ "filters": { "hideSponsored": b } }))),
         );
     });
 
     section_heading(ui, "FEED DECLUTTER");
     card(ui, |ui| {
-        let rows: &[(&str, &str, Option<&str>)] = &[
-            ("hideSuggested", "Hide suggested posts", Some("Instagram")),
-            ("hideReelsTab", "Hide Reels tab", Some("Instagram")),
-            ("hideExplore", "Hide Explore", Some("Instagram")),
-            ("hideLive", "Hide LIVE", Some("TikTok")),
-            ("hideShop", "Hide Shop", Some("TikTok")),
-            ("hideCounts", "Hide engagement counts", Some("Likes, views, comments, and followers")),
-            ("grayscale", "Grayscale mode", Some("Desaturate feeds to reduce visual pull")),
+        let rows: &[(&str, &str, Option<&str>, bool)] = &[
+            ("hideSuggested", "Hide suggested posts", Some("Instagram"), true),
+            ("hideReelsTab", "Hide Reels tab", Some("Instagram"), false),
+            ("hideExplore", "Hide Explore", Some("Instagram"), false),
+            ("hideLive", "Hide LIVE", Some("TikTok"), false),
+            ("hideShop", "Hide Shop", Some("TikTok"), true),
+            ("hideCounts", "Hide engagement counts", Some("Likes, views, comments, and followers"), false),
+            ("grayscale", "Grayscale mode", Some("Desaturate feeds to reduce visual pull"), false),
         ];
-        for (i, (key, title, sub)) in rows.iter().enumerate() {
+        for (i, (key, title, sub, def)) in rows.iter().enumerate() {
             if i > 0 {
                 card_sep(ui);
             }
-            let cur = snap.settings["filters"][*key].as_bool().unwrap_or(false);
+            let cur = snap.settings["filters"][*key].as_bool().unwrap_or(*def);
             toggle_row(ui, title, *sub, cur, |b| {
                 cmds.push(UiCmd::SetSetting(json!({ "filters": { (*key): b } })));
             });
@@ -1347,7 +1395,7 @@ fn draw_tab_filters(ui: &mut Ui, state: &mut UiState, snap: &UiSnapshot<'_>, cmd
             setting_label(ui, "Muted words & #hashtags", Some("Comma-separated terms to hide or auto-skip"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let resp = styled_input(ui, &mut state.muted_kw_buf, "#tiktokshop, #ad", 220.0, false);
-                if resp.lost_focus() {
+                if resp.changed() || resp.lost_focus() {
                     cmds.push(UiCmd::SetSetting(json!({ "filters": { "mutedKeywords": state.muted_kw_buf.trim() } })));
                 }
             });
@@ -1421,12 +1469,33 @@ fn draw_tab_screen_time(ui: &mut Ui, state: &mut UiState, snap: &UiSnapshot<'_>,
         );
         card_sep(ui);
         ui.horizontal(|ui| {
-            setting_label(ui, "Quiet hours", Some("Lock feeds during a daily 24h window (empty = off)"));
+            let valid_hhmm = |s: &str| {
+                let t = s.trim();
+                if t.is_empty() {
+                    return true;
+                }
+                t.split_once(':').is_some_and(|(h, m)| {
+                    h.parse::<u16>().is_ok_and(|x| x < 24) && m.parse::<u16>().is_ok_and(|x| x < 60)
+                })
+            };
+            let ok = valid_hhmm(&state.quiet_start_buf) && valid_hhmm(&state.quiet_end_buf);
+            setting_label(
+                ui,
+                "Quiet hours",
+                Some(if ok {
+                    "Lock feeds during a daily 24h window (empty = off)"
+                } else {
+                    "Use 24-hour HH:MM format, e.g. 23:00 to 07:00"
+                }),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let r2 = styled_input(ui, &mut state.quiet_end_buf, "07:00", 62.0, true);
                 ui.label(RichText::new("to").size(12.0).color(MUTED));
                 let r1 = styled_input(ui, &mut state.quiet_start_buf, "23:00", 62.0, true);
-                if r1.lost_focus() || r2.lost_focus() {
+                if (r1.changed() || r2.changed() || r1.lost_focus() || r2.lost_focus())
+                    && valid_hhmm(&state.quiet_start_buf)
+                    && valid_hhmm(&state.quiet_end_buf)
+                {
                     cmds.push(UiCmd::SetSetting(json!({
                         "quietStart": state.quiet_start_buf.trim(),
                         "quietEnd": state.quiet_end_buf.trim(),
@@ -1517,10 +1586,10 @@ fn draw_tab_system(ui: &mut Ui, state: &mut UiState, snap: &UiSnapshot<'_>, cmds
     section_heading(ui, "NETWORK, CACHE & DATA");
     card(ui, |ui| {
         ui.horizontal(|ui| {
-            setting_label(ui, "Proxy server", Some("Optional, e.g. http://127.0.0.1:7890 (next launch)"));
+            setting_label(ui, "WebView2 proxy server", Some("Optional, e.g. http://127.0.0.1:7890 (applies to sites on next launch)"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let resp = styled_input(ui, &mut state.proxy_buf, "None", 200.0, true);
-                if resp.lost_focus() {
+                if resp.changed() || resp.lost_focus() {
                     cmds.push(UiCmd::SetSetting(json!({ "proxyServer": state.proxy_buf.trim() })));
                 }
             });
@@ -1674,12 +1743,12 @@ fn draw_settings_search(ui: &mut Ui, state: &mut UiState, snap: &UiSnapshot<'_>,
         ("Minimize to system tray", "General", "minimizeToTray", false, "root"),
         ("Clipboard link watcher", "General", "clipboardWatcher", false, "root"),
         ("Block ads and trackers", "Filters", "blockTrackers", true, "root"),
-        ("Hide sponsored posts", "Filters", "hideSponsored", false, "filters"),
-        ("Hide suggested posts (Instagram)", "Filters", "hideSuggested", false, "filters"),
+        ("Hide sponsored posts", "Filters", "hideSponsored", true, "filters"),
+        ("Hide suggested posts (Instagram)", "Filters", "hideSuggested", true, "filters"),
         ("Hide Reels tab (Instagram)", "Filters", "hideReelsTab", false, "filters"),
         ("Hide Explore (Instagram)", "Filters", "hideExplore", false, "filters"),
         ("Hide LIVE (TikTok)", "Filters", "hideLive", false, "filters"),
-        ("Hide Shop (TikTok)", "Filters", "hideShop", false, "filters"),
+        ("Hide Shop (TikTok)", "Filters", "hideShop", true, "filters"),
         ("Hide engagement counts", "Filters", "hideCounts", false, "filters"),
         ("Grayscale mode", "Filters", "grayscale", false, "filters"),
         ("Sleep background tab", "System", "sleepHidden", true, "root"),
@@ -2159,7 +2228,7 @@ fn setting_label(ui: &mut Ui, title: &str, sub: Option<&str>) {
 }
 
 fn styled_input(ui: &mut Ui, buf: &mut String, hint: &str, width: f32, monospace: bool) -> egui::Response {
-    let id = ui.make_persistent_id(("styled_in", hint, width as i32));
+    let id = ui.make_persistent_id(("styled_in", hint));
     let has_focus = ui.memory(|m| m.has_focus(id));
     Frame::new()
         .fill(INPUT_BG)
@@ -2364,8 +2433,17 @@ fn number_row_range(
 }
 
 fn action_row(ui: &mut Ui, title: &str, sub: Option<&str>, btn_text: &str, disabled: bool, on_click: impl FnOnce()) {
+    let text_w = (ui.available_width() - 148.0).max(160.0);
     ui.horizontal(|ui| {
-        setting_label(ui, title, sub);
+        ui.vertical(|ui| {
+            ui.set_min_width(text_w);
+            ui.set_max_width(text_w);
+            ui.label(RichText::new(title).size(13.5).color(TEXT));
+            if let Some(s) = sub {
+                ui.add_space(1.0);
+                ui.add(egui::Label::new(RichText::new(s).size(12.0).color(MUTED)).wrap());
+            }
+        });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.add_enabled(!disabled, ghost_button_widget(btn_text)).clicked() {
                 on_click();
@@ -2460,7 +2538,7 @@ mod tests {
     use crate::egui_gdi::EguiGdi;
 
     fn write_bmp(path: &std::path::Path, w: u32, h: u32, bgra: &[u32]) {
-        let img_bytes = (w * h * 4) as u32;
+        let img_bytes = w * h * 4;
         let file_size = 54 + img_bytes;
         let mut out = Vec::with_capacity(file_size as usize);
         out.extend_from_slice(b"BM");
@@ -2538,9 +2616,11 @@ mod tests {
 
         for &(fname, w, h, page, tab, limit_shown) in cases {
             let mut gdi = EguiGdi::new(1.0, w, h);
-            let mut st = UiState::default();
-            st.settings_tab = tab;
-            st.ytdlp_status = Some(("2026.12.01".into(), "C:\\Users\\sw1ft\\AppData\\Local\\RotMaxxing\\yt-dlp.exe".into()));
+            let mut st = UiState {
+                settings_tab: tab,
+                ytdlp_status: Some(("2026.12.01".into(), "C:\\Users\\sw1ft\\AppData\\Local\\RotMaxxing\\yt-dlp.exe".into())),
+                ..Default::default()
+            };
             let snap = UiSnapshot {
                 page,
                 split_view: false,
