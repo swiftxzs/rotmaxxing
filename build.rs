@@ -5,6 +5,8 @@
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=ui/dist/tiktok.js");
+    println!("cargo:rerun-if-changed=ui/dist/instagram.js");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

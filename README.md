@@ -182,9 +182,17 @@ RotMaxxing has **zero analytics, telemetry, or third-party servers**. It connect
 
 ## Building from Source
 
-Requires [Rust](https://rustup.rs) (MSVC toolchain) on Windows 10/11:
+Requires [Node.js](https://nodejs.org) (20+) and [Rust](https://rustup.rs) (MSVC toolchain) on Windows 10/11:
 
 ```powershell
+# 1. Typecheck and bundle the injected WebView2 TypeScript scripts (ui/src -> ui/dist)
+Push-Location ui
+npm ci
+npm run typecheck
+npm run build
+Pop-Location
+
+# 2. Build and test the native Rust app
 cargo build --release
 cargo test --release
 ```
@@ -211,9 +219,10 @@ To build the per-user `.msi` installer (requires [WiX 5](https://wixtoolset.org/
 | `src/update.rs` | GitHub release check (API + web fallback), fail-closed SHA-256 MSI verification, `--finish-update` runner |
 | `src/platforms.rs` | Site URLs, OAuth hosts, post/media URL matchers, and ad/tracker blocklist |
 | `src/store.rs` | Atomic JSON persistence and defaults |
-| `ui/common.js` | Shared page-script runtime (filters, keywords, PiP controls, speed, volume, frame grab, clean view) |
-| `ui/tiktok.js` | TikTok adapter (JSON ad scrubbing, PiP mirror, photo PiP, Like/Save, skip) |
-| `ui/instagram.js` | Instagram adapter (feed filtering, Reels/carousel download, auto-unmute, Like/Save) |
+| `ui/src/types.ts` | Strict IPC (`SiteMsg`), filter, adapter, and WebView2/DOM global type contracts |
+| `ui/src/common.ts` | Shared page-script runtime (filters, keywords, PiP controls, speed, volume, frame grab, clean view) |
+| `ui/src/tiktok.ts` | TikTok adapter (JSON ad scrubbing, PiP mirror, photo PiP, Like/Save, skip) |
+| `ui/src/instagram.ts` | Instagram adapter (feed filtering, Reels/carousel download, auto-unmute, Like/Save) |
 | `installer/` | WiX 5 `.msi` definition and build script |
 
 </details>

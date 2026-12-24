@@ -6,6 +6,19 @@
 $root = Split-Path $PSScriptRoot -Parent
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
 
+$uiDir = Join-Path $root 'ui'
+Push-Location $uiDir
+try {
+    if (-not (Test-Path (Join-Path $uiDir 'node_modules'))) {
+        npm ci
+        if ($LASTEXITCODE) { throw 'npm ci failed' }
+    }
+    npm run typecheck
+    if ($LASTEXITCODE) { throw 'ui typecheck failed' }
+    npm run build
+    if ($LASTEXITCODE) { throw 'ui build failed' }
+} finally { Pop-Location }
+
 Push-Location $root
 try {
     cargo build --release

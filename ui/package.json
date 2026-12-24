@@ -1,0 +1,14 @@
+{
+  "name": "rotmaxxing-ui",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TypeScript WebView2 injected scripts for RotMaxxing",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "esbuild src/tiktok.ts src/instagram.ts --bundle --format=iife --target=es2022 --outdir=dist --charset=utf8"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^6.0.3"
+  }
+}

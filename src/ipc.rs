@@ -1,5 +1,6 @@
 //! Validated, bounded IPC message parser for messages arriving from injected
-//! website scripts (`ui/common.js`, `ui/tiktok.js`, `ui/instagram.js`).
+//! website scripts (`ui/src/common.ts`, `ui/src/tiktok.ts`, `ui/src/instagram.ts`,
+//! bundled to `ui/dist/`).
 //!
 //! Website pages are untrusted: every payload is size-capped and validated
 //! before reaching native host services.

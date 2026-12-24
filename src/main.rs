@@ -37,8 +37,8 @@ use wry::{
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
-const TIKTOK_JS: &str = concat!(include_str!("../ui/common.js"), "\n", include_str!("../ui/tiktok.js"));
-const INSTAGRAM_JS: &str = concat!(include_str!("../ui/common.js"), "\n", include_str!("../ui/instagram.js"));
+const TIKTOK_JS: &str = include_str!("../ui/dist/tiktok.js");
+const INSTAGRAM_JS: &str = include_str!("../ui/dist/instagram.js");
 
 const PAUSE_JS: &str = r#"document.querySelectorAll("video,audio").forEach(m=>{try{m.pause()}catch(e){}})"#;
 const MUTE_JS: &str = r#"document.querySelectorAll("video,audio").forEach(m=>{try{if(!m.muted){m.__rdBlurMuted=true;m.muted=true}}catch(e){}})"#;

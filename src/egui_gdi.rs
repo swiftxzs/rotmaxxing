@@ -272,6 +272,25 @@ impl EguiGdi {
         self.blit(hwnd, min_y_px);
     }
 
+    #[cfg(test)]
+    pub fn render_offscreen(&mut self, mut run_ui: impl FnMut(&egui::Context)) -> &[u32] {
+        // Run two frames so egui layout/animations settle to steady state.
+        for _ in 0..2 {
+            let mut input = self.raw.take();
+            input.time = Some(self.start.elapsed().as_secs_f64());
+            input.screen_rect = Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(self.fb_w as f32 / self.scale, self.fb_h as f32 / self.scale),
+            ));
+            self.ctx.set_pixels_per_point(self.scale);
+            let output: FullOutput = self.ctx.run(input, &mut run_ui);
+            self.apply_textures(&output.textures_delta);
+            let primitives = self.ctx.tessellate(output.shapes, self.scale);
+            self.rasterize(&primitives, 0);
+        }
+        &self.fb
+    }
+
     fn apply_textures(&mut self, delta: &TexturesDelta) {
         for (id, image_delta) in &delta.set {
             let (w, h, pixels): (usize, usize, Vec<Color32>) = match &image_delta.image {
@@ -730,17 +749,36 @@ fn load_system_fonts(ctx: &egui::Context) {
     let mut defs = egui::FontDefinitions::empty();
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     let fonts_dir = std::path::PathBuf::from(windir).join("Fonts");
-    for (name, file) in [
+
+    for (key, file) in [
         ("segoe", "segoeui.ttf"),
         ("segoe_sym", "seguisym.ttf"),
         ("arial", "arial.ttf"),
+        ("segoe_sb", "seguisb.ttf"),
+        ("segoe_b", "segoeuib.ttf"),
+        ("consola", "consola.ttf"),
     ] {
         if let Ok(bytes) = std::fs::read(fonts_dir.join(file)) {
-            defs.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
-            defs.families.entry(egui::FontFamily::Proportional).or_default().push(name.into());
-            defs.families.entry(egui::FontFamily::Monospace).or_default().push(name.into());
+            defs.font_data.insert(key.into(), egui::FontData::from_owned(bytes).into());
         }
     }
+
+    let push_if = |defs: &mut egui::FontDefinitions, fam: egui::FontFamily, keys: &[&str]| {
+        for &k in keys {
+            if defs.font_data.contains_key(k) {
+                defs.families.entry(fam.clone()).or_default().push(k.into());
+            }
+        }
+    };
+
+    push_if(&mut defs, egui::FontFamily::Proportional, &["segoe", "segoe_sym", "arial"]);
+    push_if(
+        &mut defs,
+        egui::FontFamily::Name("semibold".into()),
+        &["segoe_sb", "segoe_b", "segoe", "segoe_sym", "arial"],
+    );
+    push_if(&mut defs, egui::FontFamily::Monospace, &["consola", "segoe", "segoe_sym", "arial"]);
+
     if !defs.font_data.is_empty() {
         ctx.set_fonts(defs);
     }
@@ -748,23 +786,31 @@ fn load_system_fonts(ctx: &egui::Context) {
 
 fn configure_style(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = Color32::from_rgb(0x0E, 0x0E, 0x10);
-    visuals.window_fill = Color32::from_rgb(0x15, 0x15, 0x18);
-    visuals.extreme_bg_color = Color32::from_rgb(0x0E, 0x0E, 0x10);
-    visuals.faint_bg_color = Color32::from_rgb(0x18, 0x18, 0x1C);
-    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0x15, 0x15, 0x18);
-    visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(0xF1, 0xF1, 0xF4);
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(0x27, 0x27, 0x2C));
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x1E, 0x1E, 0x22);
-    visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(0xF1, 0xF1, 0xF4);
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(0x27, 0x27, 0x2C));
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x28, 0x28, 0x2F);
+    visuals.panel_fill = Color32::from_rgb(0x0B, 0x0C, 0x10);
+    visuals.window_fill = Color32::from_rgb(0x15, 0x18, 0x21);
+    visuals.extreme_bg_color = Color32::from_rgb(0x0E, 0x10, 0x16);
+    visuals.faint_bg_color = Color32::from_rgb(0x13, 0x16, 0x1E);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(0x28, 0x2D, 0x3D));
+    visuals.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(120),
+    };
+    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0x15, 0x18, 0x21);
+    visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(0xF3, 0xF5, 0xF8);
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(0x24, 0x28, 0x36));
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x1C, 0x20, 0x2C);
+    visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(0xF3, 0xF5, 0xF8);
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(0x28, 0x2D, 0x3D));
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x25, 0x2A, 0x38);
     visuals.widgets.hovered.fg_stroke.color = Color32::WHITE;
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(0x3F, 0x3F, 0x48));
-    visuals.widgets.active.bg_fill = Color32::from_rgb(0x30, 0x30, 0x38);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(0x3B, 0x43, 0x5A));
+    visuals.widgets.active.bg_fill = Color32::from_rgb(0x2B, 0x31, 0x42);
     visuals.widgets.active.fg_stroke.color = Color32::WHITE;
-    visuals.selection.bg_fill = Color32::from_rgb(0x3F, 0x3F, 0x4A);
-    visuals.selection.stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(0xA1, 0xA1, 0xAA));
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(0x22, 0xD3, 0xEE));
+    visuals.selection.bg_fill = Color32::from_rgb(0x12, 0x3A, 0x46);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(0x22, 0xD3, 0xEE));
     ctx.set_visuals(visuals);
 }
 

@@ -2,4 +2,6 @@
 /dist/
 electron/node_modules/
 electron/dist/
+ui/node_modules/
+ui/dist/
 recordings/
