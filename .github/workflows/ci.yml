@@ -26,9 +26,11 @@ jobs:
       - name: Install UI dependencies
         working-directory: ui
         run: npm ci
-      - name: Typecheck UI scripts
+      - name: Typecheck & test UI scripts
         working-directory: ui
-        run: npm run typecheck
+        run: |
+          npm run typecheck
+          npm test
       - name: Build & verify UI bundles
         working-directory: ui
         run: |

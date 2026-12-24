@@ -18,7 +18,8 @@ const MAX_PARALLEL: usize = 2;
 const RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/";
 const ASSET: &str = "yt-dlp.exe";
 
-#[derive(Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Item {
     pub id: String,
     pub url: String,
@@ -40,6 +41,9 @@ pub struct Item {
     /// Extract audio only (MP3) via yt-dlp.
     #[serde(default)]
     pub audio_only: bool,
+    /// Quality preset ("best", "1080p", "720p", "mp3").
+    #[serde(default)]
+    pub quality: crate::store::DownloadQuality,
     #[serde(skip)]
     cookies: Option<String>,
 }
@@ -106,7 +110,15 @@ impl Downloads {
         self.inner.lock().unwrap().items.clone()
     }
 
-    pub fn add(&self, url: String, platform: Option<String>, cookies: Option<String>, dir: PathBuf, ytdlp_custom: String, audio_only: bool) {
+    pub fn add(
+        &self,
+        url: String,
+        platform: Option<String>,
+        cookies: Option<String>,
+        dir: PathBuf,
+        ytdlp_custom: String,
+        quality: crate::store::DownloadQuality,
+    ) {
         {
             let mut g = self.inner.lock().unwrap();
             g.items.insert(0, Item {
@@ -115,7 +127,8 @@ impl Downloads {
                 platform,
                 status: "queued".into(),
                 added: now_ms(),
-                audio_only,
+                audio_only: quality.is_audio_only(),
+                quality,
                 cookies,
                 ..Default::default()
             });
@@ -198,7 +211,8 @@ impl Downloads {
                 }
                 let Some(it) = g.items.iter_mut().rev().find(|i| i.status == "queued") else { return };
                 it.status = "running".into();
-                let job = (it.id.clone(), it.url.clone(), it.cookies.take(), it.media.clone(), it.name.clone(), it.audio_only);
+                let effective_q = if it.audio_only { crate::store::DownloadQuality::Mp3 } else { it.quality };
+                let job = (it.id.clone(), it.url.clone(), it.cookies.take(), it.media.clone(), it.name.clone(), effective_q);
                 g.running += 1;
                 job
             };
@@ -340,7 +354,16 @@ impl Downloads {
         Ok(b)
     }
 
-    fn run(&self, id: &str, url: &str, cookies: Option<String>, dir: &Path, custom: &str, audio_only: bool) -> Result<(), String> {
+    fn run(
+        &self,
+        id: &str,
+        url: &str,
+        cookies: Option<String>,
+        dir: &Path,
+        custom: &str,
+        quality: crate::store::DownloadQuality,
+    ) -> Result<(), String> {
+        let audio_only = quality.is_audio_only();
         if self.is_cancelled(id) {
             return Err("Cancelled".into());
         }
@@ -371,8 +394,13 @@ impl Downloads {
             "-o", "%(uploader,channel,uploader_id|unknown)s - %(title).80B [%(id)s].%(ext)s",
         ]);
         cmd.arg("-P").arg(dir);
+        if self.bin_dir.join("ffmpeg.exe").exists() {
+            cmd.arg("--ffmpeg-location").arg(&self.bin_dir);
+        }
         if audio_only {
             cmd.args(["-x", "--audio-format", "mp3"]);
+        } else if let Some(max_h) = quality.max_height() {
+            cmd.args(["-S", &format!("res:{max_h}")]);
         }
         if let Some(c) = &cookie_file {
             cmd.arg("--cookies").arg(c);
@@ -456,6 +484,19 @@ impl Downloads {
                 && o.status.success()
             {
                 return Some(Ytdlp { path: c.to_string(), version: String::from_utf8_lossy(&o.stdout).trim().to_string() });
+            }
+        }
+        None
+    }
+
+    pub fn find_ffmpeg(&self) -> Option<String> {
+        let bundled = self.bin_dir.join("ffmpeg.exe").to_string_lossy().to_string();
+        for c in [bundled.as_str(), "ffmpeg"] {
+            let out = Command::new(c).arg("-version").creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).output();
+            if let Ok(o) = out
+                && o.status.success()
+            {
+                return Some(c.to_string());
             }
         }
         None

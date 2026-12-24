@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: swiftxzs.RotMaxxing
+PackageVersion: 0.6.0
+PackageLocale: en-US
+Publisher: RotMaxxing contributors
+PublisherUrl: https://github.com/swiftxzs/rotmaxxing
+PublisherSupportUrl: https://github.com/swiftxzs/rotmaxxing/issues
+PackageName: RotMaxxing
+PackageUrl: https://github.com/swiftxzs/rotmaxxing
+License: MIT
+LicenseUrl: https://github.com/swiftxzs/rotmaxxing/blob/main/LICENSE
+ShortDescription: Lightweight native Windows desktop app for TikTok and Instagram with PiP, ad blocking, downloads, and screen-time tools.
+Tags:
+  - tiktok
+  - instagram
+  - webview2
+  - pip
+  - social
+  - desktop-app
+Installers:
+  - Architecture: x64
+    Scope: user
+    InstallerType: msi
+    InstallerUrl: https://github.com/swiftxzs/rotmaxxing/releases/download/v0.6.0/RotMaxxing-x64.msi
+    InstallerSha256: E2A8BFB2A56AC3C3D3133B98B3091C11FB9CEA178E3052FD61A2CB458FA0BE94
+    UpgradeCode: "{d7652952-9cce-4c99-a9e6-aa806fb184a2}"
+    AppsAndFeaturesEntries:
+      - DisplayName: RotMaxxing
+        Publisher: RotMaxxing contributors
+        UpgradeCode: "{d7652952-9cce-4c99-a9e6-aa806fb184a2}"
+        InstallerType: msi
+ManifestType: singleton
+ManifestVersion: 1.6.0

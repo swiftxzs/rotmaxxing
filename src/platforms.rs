@@ -1,6 +1,10 @@
 //! The two sites RotMaxxing shows, the sign-in hosts they may pop up, and the
 //! ad/tracker requests it cancels.
 
+use url::Url;
+
+pub const INSTAGRAM_DMS: &str = "https://www.instagram.com/direct/inbox/";
+
 pub struct Platform {
     pub id: &'static str,
     pub name: &'static str,
@@ -160,34 +164,63 @@ pub fn is_auth(url: &str) -> bool {
 }
 
 pub fn is_web(url: &str) -> bool {
-    (url.starts_with("https://") || url.starts_with("http://"))
-        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.host_str().is_some())
 }
 
 pub fn host_of(url: &str) -> Option<String> {
     if url.chars().any(|c| c.is_control()) {
         return None;
     }
-    let rest = url.split_once("://")?.1;
-    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
-    let auth = &rest[..end];
-    if auth.is_empty() {
-        return None;
-    }
-    let host_port = auth.rsplit('@').next()?;
-    let host = if let Some(inner) = host_port.strip_prefix('[') {
-        inner.split(']').next()?
-    } else {
-        host_port.split(':').next()?
-    };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    let u = Url::parse(url).ok()?;
+    let host = u.host_str()?;
+    Some(host.trim_matches(['[', ']']).to_ascii_lowercase())
 }
 
-fn has_userinfo_or_backslash_authority(url: &str) -> bool {
-    let Some((_, rest)) = url.split_once("://") else { return true };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let auth = &rest[..end];
-    auth.contains('@') || auth.contains('\\')
+fn parse_safe_https(url: &str) -> Option<Url> {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    // Reject backslashes in authority before WHATWG normalization turns `\` into `/`.
+    let after_scheme = url.strip_prefix("https://")?;
+    let auth_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    if after_scheme[..auth_end].contains('\\') {
+        return None;
+    }
+    let u = Url::parse(url).ok()?;
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
+        return None;
+    }
+    Some(u)
+}
+
+/// When Instagram DMs-only mode is enabled, allow inbox/messages, account/login/2FA
+/// flows, and API/static paths while redirecting feed/reels/explore back to DMs.
+pub fn is_instagram_dms_allowed(url: &str) -> bool {
+    if is_auth(url) {
+        return true;
+    }
+    let Ok(u) = Url::parse(url) else { return false };
+    let path = u.path();
+    let seg_match = |prefix: &str| path == prefix || path.starts_with(&format!("{prefix}/"));
+    [
+        "/direct",
+        "/accounts",
+        "/challenge",
+        "/checkpoint",
+        "/two_factor",
+        "/login",
+        "/session",
+        "/suspended",
+        "/consent",
+        "/oauth",
+        "/api",
+        "/graphql",
+    ]
+    .into_iter()
+    .any(seg_match)
 }
 
 /// The sites' own image servers: the only places in-page picture downloads may
@@ -205,21 +238,19 @@ const MEDIA_HOSTS: &[&str] = &[
 ];
 
 pub fn is_media_url(url: &str) -> bool {
-    url.starts_with("https://")
-        && is_web(url)
-        && !has_userinfo_or_backslash_authority(url)
-        && host_of(url).is_some_and(|h| matches_any(&h, MEDIA_HOSTS))
+    parse_safe_https(url)
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .is_some_and(|h| matches_any(&h, MEDIA_HOSTS))
 }
 
 /// A post or video page on TikTok or Instagram, which yt-dlp can download.
 pub fn is_post_url(url: &str) -> bool {
-    url.starts_with("https://")
-        && is_web(url)
-        && !has_userinfo_or_backslash_authority(url)
-        && host_of(url).is_some_and(|h| matches_any(&h, &["tiktok.com", "instagram.com", "instagr.am"]))
+    let Some(u) = parse_safe_https(url) else { return false };
+    let Some(h) = u.host_str().map(|h| h.to_ascii_lowercase()) else { return false };
+    matches_any(&h, &["tiktok.com", "instagram.com", "instagr.am"])
         && ["/video/", "/photo/", "/story/", "/p/", "/reel/", "/reels/", "/tv/", "/stories/"]
             .iter()
-            .any(|p| url.contains(p))
+            .any(|p| u.path().contains(p))
 }
 
 fn matches_any(host: &str, list: &[&str]) -> bool {
@@ -285,5 +316,14 @@ mod tests {
         assert!(!should_block("https://www.instagram.com/"));
         assert!(is_auth("https://accounts.google.com/o/oauth2"));
         assert_eq!(encode("a b&c"), "a%20b%26c");
+        assert!(is_instagram_dms_allowed("https://www.instagram.com/direct/inbox/"));
+        assert!(is_instagram_dms_allowed("https://www.instagram.com/direct/t/12345/"));
+        assert!(is_instagram_dms_allowed("https://www.instagram.com/accounts/login/"));
+        assert!(is_instagram_dms_allowed("https://www.instagram.com/two_factor/"));
+        assert!(is_instagram_dms_allowed("https://www.instagram.com/checkpoint/"));
+        assert!(!is_instagram_dms_allowed("https://www.instagram.com/director/"));
+        assert!(!is_instagram_dms_allowed("https://www.instagram.com/"));
+        assert!(!is_instagram_dms_allowed("https://www.instagram.com/reels/"));
+        assert!(!is_instagram_dms_allowed("https://www.instagram.com/explore/"));
     }
 }

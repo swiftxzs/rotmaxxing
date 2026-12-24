@@ -1722,13 +1722,14 @@ dependencies = [
 
 [[package]]
 name = "rotmaxxing"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "egui",
  "serde",
  "serde_json",
  "sha2",
  "tao",
+ "url",
  "webview2-com",
  "windows",
  "windows-core",

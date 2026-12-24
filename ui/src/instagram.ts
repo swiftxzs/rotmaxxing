@@ -4,6 +4,7 @@
 import {
   box,
   closestVisible,
+  getFilters,
   getPipVideo,
   largest,
   makeButton,
@@ -14,11 +15,16 @@ import {
   sendIpc,
   sleep,
 } from './common';
+import {
+  extractInstagramAuthor,
+  isIgDmsPathAllowed,
+  isRecord,
+  matchIgAudioAria,
+  matchIgLikeAria,
+  matchIgSaveAria,
+  parseInstagramPayloadLines,
+} from './helpers';
 import type { ActionKind, ActionTarget } from './types';
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
 
 interface StoryRecord {
   id: string;
@@ -107,18 +113,8 @@ interface StoryRecord {
   }
 
   function harvestTextPayload(raw: string, fromStoryEndpoint: boolean): void {
-    const cleaned = raw.replace(/^\s*for\s*\(;;\);/, '').trim();
-    if (!cleaned) return;
-    // Instagram GraphQL may stream multiple JSON objects separated by newlines (NDJSON).
-    const lines = cleaned.includes('\n') ? cleaned.split('\n') : [cleaned];
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) continue;
-      try {
-        harvestStories(JSON.parse(trimmed) as unknown, '', fromStoryEndpoint);
-      } catch {
-        /* ignore malformed chunk */
-      }
+    for (const parsed of parseInstagramPayloadLines(raw)) {
+      harvestStories(parsed, '', fromStoryEndpoint);
     }
   }
 
@@ -185,10 +181,6 @@ interface StoryRecord {
     return IG_POST.test(location.pathname) ? (location.href.split('?')[0] ?? location.href) : '';
   }
 
-  const RESERVED_IG_ROUTES = new Set([
-    'explore', 'reels', 'direct', 'accounts', 'stories', 'p', 'tv', 'legal', 'about', 'nametag', 'developer', 'emails',
-  ]);
-
   function igName(url: string, frame: Element): string {
     const sm = location.pathname.match(IG_STORY);
     if (sm && sm[1]) return `${sm[1]} - story-${sm[2] || Date.now()}`;
@@ -200,14 +192,10 @@ interface StoryRecord {
         ? [...container.querySelectorAll('header'), container]
         : [...document.querySelectorAll('main header'), document];
       for (const scope of scopes) {
-        const a = [...scope.querySelectorAll('a[href]')].find((x) => {
-          const h = x.getAttribute('href') || '';
-          const match = h.match(/^\/([\w.]+)\/$/);
-          return Boolean(match && match[1] && !RESERVED_IG_ROUTES.has(match[1].toLowerCase()));
-        });
-        const href = a?.getAttribute('href');
-        if (href) {
-          author = href.replace(/\//g, '');
+        const hrefs = [...scope.querySelectorAll('a[href]')].map((x) => x.getAttribute('href') || '');
+        const found = extractInstagramAuthor(hrefs);
+        if (found) {
+          author = found;
           break;
         }
       }
@@ -373,6 +361,46 @@ interface StoryRecord {
     }
   }
 
+  function findLikeSvgs(root: ParentNode): SVGSVGElement[] {
+    return [...root.querySelectorAll<SVGSVGElement>('svg[aria-label]')].filter(
+      (s) => matchIgLikeAria(s.getAttribute('aria-label') || '') !== null,
+    );
+  }
+
+  // Only treat a Save/Remove SVG as a post bookmark if it shares an action-bar
+  // container (section or tight ancestor with <= 2 Like buttons) with a Like SVG.
+  // Prevents matching unrelated "Remove" / "Delete" buttons in modals or drawers.
+  function sharesPostActionBar(svg: SVGSVGElement, likes: readonly SVGSVGElement[]): boolean {
+    const sec = svg.closest('section');
+    if (sec && likes.some((l) => sec.contains(l))) return true;
+    for (let p = svg.parentElement, depth = 0; p && depth < 7; p = p.parentElement, depth++) {
+      if (p === document.body || p === document.documentElement || p.tagName === 'MAIN') break;
+      const contained = likes.filter((l) => p.contains(l)).length;
+      if (contained > 0) return contained <= 2;
+    }
+    return false;
+  }
+
+  function findSaveSvgs(root: ParentNode): SVGSVGElement[] {
+    const likes = findLikeSvgs(root);
+    if (!likes.length) return [];
+    return [...root.querySelectorAll<SVGSVGElement>('svg[aria-label]')].filter(
+      (s) =>
+        matchIgSaveAria(s.getAttribute('aria-label') || '') !== null &&
+        Boolean(s.closest('button, [role="button"]')) &&
+        Boolean(s.querySelector('polygon, path')) &&
+        sharesPostActionBar(s, likes),
+    );
+  }
+
+  function findAudioSvg(root: ParentNode): { svg: SVGSVGElement; state: 'muted' | 'playing' } | null {
+    for (const s of root.querySelectorAll<SVGSVGElement>('svg[aria-label]')) {
+      const st = matchIgAudioAria(s.getAttribute('aria-label') || '');
+      if (st) return { svg: s, state: st };
+    }
+    return null;
+  }
+
   function igScope(): { scope: ParentNode; refY: number } {
     const p = getPipVideo();
     const v =
@@ -384,7 +412,7 @@ interface StoryRecord {
       const art = v.closest('article, [role="dialog"]');
       if (art) return { scope: art, refY: (box(v).top + box(v).bottom) / 2 };
       for (let e = v.parentElement; e && e !== document.body && e.tagName !== 'MAIN'; e = e.parentElement) {
-        if (e.querySelector('svg[aria-label="Like"], svg[aria-label="Unlike"]')) {
+        if (findLikeSvgs(e).length > 0) {
           return { scope: e, refY: (box(v).top + box(v).bottom) / 2 };
         }
       }
@@ -394,14 +422,7 @@ interface StoryRecord {
 
   function igAction(kind: ActionKind): ActionTarget | null {
     const { scope, refY } = igScope();
-    const sel =
-      kind === 'like'
-        ? 'svg[aria-label="Like"], svg[aria-label="Unlike"]'
-        : 'svg[aria-label="Save"], svg[aria-label="Remove"]';
-    let svgs = [...scope.querySelectorAll<SVGSVGElement>(sel)];
-    if (kind === 'save') {
-      svgs = svgs.filter((s) => s.closest('button, [role="button"]') && s.querySelector('polygon, path'));
-    }
+    const svgs = kind === 'like' ? findLikeSvgs(scope) : findSaveSvgs(scope);
     const svg = closestVisible(svgs, refY);
     if (!svg) return null;
     const btn = svg.closest<HTMLElement>('button, [role="button"]') || svg.parentElement;
@@ -410,18 +431,19 @@ interface StoryRecord {
     const rgb = parseRgb(getComputedStyle(svg).fill) || parseRgb(getComputedStyle(svg).color);
     const active =
       kind === 'like'
-        ? /^unlike$/i.test(aria) || Boolean(rgb && rgb[0] > 200 && rgb[1] < 90 && rgb[2] < 100)
-        : /^remove$/i.test(aria);
+        ? matchIgLikeAria(aria) === 'unlike' || Boolean(rgb && rgb[0] > 200 && rgb[1] < 90 && rgb[2] < 100)
+        : matchIgSaveAria(aria) === 'remove';
     return { btn, active };
   }
 
   // ---- Auto-unmute Instagram reels/videos -----------------------------------
   const MUTE_KEY = 'rotmaxxing.igMuted';
-  const SOUND = 'svg[aria-label="Audio is muted"], svg[aria-label="Audio is playing"]';
   const switchOf = (v: HTMLVideoElement): HTMLElement | null => {
     for (let a = v.parentElement, i = 0; a && i < 14; a = a.parentElement, i++) {
-      const svg = a.querySelector(SOUND);
-      if (svg) return a.querySelectorAll('video').length === 1 ? svg.closest<HTMLElement>('[role="button"], button') : null;
+      const hit = findAudioSvg(a);
+      if (hit) {
+        return a.querySelectorAll('video').length === 1 ? hit.svg.closest<HTMLElement>('[role="button"], button') : null;
+      }
     }
     return null;
   };
@@ -430,9 +452,10 @@ interface StoryRecord {
     (e) => {
       if (!e.isTrusted || !(e.target instanceof Element)) return;
       const sw = e.target.closest('[role="button"], button');
-      if (!sw || !sw.querySelector(SOUND)) return;
+      if (!sw || !findAudioSvg(sw)) return;
       window.setTimeout(() => {
-        const muted = Boolean(sw.querySelector('svg[aria-label="Audio is muted"]'));
+        const hit = findAudioSvg(sw);
+        const muted = hit?.state === 'muted';
         try {
           if (muted) sessionStorage.setItem(MUTE_KEY, '1');
           else sessionStorage.removeItem(MUTE_KEY);
@@ -453,7 +476,7 @@ interface StoryRecord {
       /* ignore */
     }
     const sw = switchOf(v);
-    if (!sw || !sw.querySelector('svg[aria-label="Audio is muted"]')) return;
+    if (!sw || findAudioSvg(sw)?.state !== 'muted') return;
     sw.click();
     let userPaused = false;
     const onPause = (): void => {
@@ -470,13 +493,34 @@ interface StoryRecord {
   };
   document.addEventListener('playing', (e) => window.setTimeout(() => unmute(e.target), 120), true);
 
+  let dmsRedirCount = 0;
+  let dmsRedirWindow = 0;
+  function enforceDmsOnly(): void {
+    if (!getFilters().dmsOnlyInstagram) return;
+    if (isIgDmsPathAllowed(location.pathname)) return;
+    const now = Date.now();
+    if (now - dmsRedirWindow > 4000) {
+      dmsRedirWindow = now;
+      dmsRedirCount = 0;
+    }
+    if (dmsRedirCount >= 3) return;
+    dmsRedirCount++;
+    location.replace('/direct/inbox/');
+  }
+
   registerAdapter({
     id: 'instagram',
     cssRules(f, hide) {
+      if (f.dmsOnlyInstagram) {
+        hide('a[href="/"], a[href="/reels/"], a[href="/explore/"]');
+        enforceDmsOnly();
+      }
       if (f.hideReelsTab) hide('a[href="/reels/"]');
       if (f.hideExplore) hide('a[href="/explore/"]');
       if (f.hideCounts) hide('a[href$="/liked_by/"], section a[href*="/liked_by"]');
     },
+    onStart: enforceDmsOnly,
+    onUrlChange: enforceDmsOnly,
     feedItem: (el) => (el ? el.closest('article') : null),
     scanDownloads: igScan,
     downloadCurrent() {

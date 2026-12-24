@@ -43,8 +43,9 @@ pub enum SiteMsg {
 }
 
 const ALLOWED_KEYS: &[&str] = &[
-    "tiktok", "instagram", "downloads", "settings", "address", "download", "pip", "fullscreen",
-    "topmost", "cleanlink", "framegrab", "cleanview", "splitview", "reload", "back", "forward",
+    "tiktok", "instagram", "downloads", "settings", "address", "download", "download_clipboard",
+    "pip", "fullscreen", "topmost", "cleanlink", "framegrab", "cleanview", "splitview", "reload",
+    "back", "forward",
 ];
 
 pub fn parse_site_ipc(body: &str) -> Option<SiteMsg> {

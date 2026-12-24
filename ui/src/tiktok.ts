@@ -17,11 +17,8 @@ import {
   sendIpc,
   shortTexts,
 } from './common';
+import { cleanTikTokFeedJson, computePipSize } from './helpers';
 import type { ActionKind, ActionTarget, TikTokAdStats } from './types';
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
 
 type CurrentMedia = { video: HTMLVideoElement } | { photo: HTMLImageElement };
 type DrawableSource = HTMLVideoElement | HTMLImageElement | HTMLCanvasElement;
@@ -37,55 +34,21 @@ interface TikTokPostInfo {
   if (window.__rotmaxxing || !/(^|\.)tiktok\.com$/.test(location.hostname)) return;
 
   // ---- Strip sponsored items from TikTok feed JSON before they load ---------
-  const isTikTokAd = (it: unknown): boolean => {
-    if (!isRecord(it)) return false;
-    const commerce = it['commerceInfo'];
-    return Boolean(
-      it['isAd'] ||
-        it['is_ad'] ||
-        it['isAdVirtual'] ||
-        it['adAuthorization'] ||
-        it['ad_info'] ||
-        it['adInfo'] ||
-        it['brandOrganicType'] ||
-        (isRecord(commerce) && commerce['adSource']) ||
-        it['adLabelVersion'],
-    );
-  };
-
   const FEED_API = /\/api\/(recommend|preload|following|repost|related|explore)\/item_list|\/api\/(foryou|feed)\b/;
   const adStats: TikTokAdStats = { dropped: 0, seen: 0, sample: [] };
   window.__rdAds = adStats;
 
   function cleanFeed(text: string): string {
-    if (!getFilters().hideSponsored || (!text.includes('itemList') && !text.includes('item_list'))) return text;
-    try {
-      const parsed: unknown = JSON.parse(text);
-      if (!isRecord(parsed)) return text;
-      const rawList = parsed['itemList'] ?? parsed['item_list'];
-      if (!Array.isArray(rawList)) return text;
-      const kept = rawList.filter((it) => !isTikTokAd(it));
-      adStats.seen += rawList.length;
-      const n = rawList.length - kept.length;
-      if (!n) return text;
-      adStats.dropped += n;
-      if (adStats.sample.length < 10) {
-        rawList
-          .filter(isTikTokAd)
-          .slice(0, 3)
-          .forEach((it) => {
-            if (isRecord(it)) {
-              adStats.sample.push(Object.keys(it).filter((k) => /ad|brand|commerce/i.test(k)));
-            }
-          });
-      }
-      if ('itemList' in parsed && parsed['itemList']) parsed['itemList'] = kept;
-      else parsed['item_list'] = kept;
-      sendIpc({ t: 'hidden', n });
-      return JSON.stringify(parsed);
-    } catch {
-      return text;
+    if (!getFilters().hideSponsored) return text;
+    const res = cleanTikTokFeedJson(text);
+    adStats.seen += res.seen;
+    if (!res.dropped) return text;
+    adStats.dropped += res.dropped;
+    if (adStats.sample.length < 10) {
+      adStats.sample.push(...res.samples.slice(0, 10 - adStats.sample.length));
     }
+    sendIpc({ t: 'hidden', n: res.dropped });
+    return res.text;
   }
 
   const origFetch = window.fetch;
@@ -447,14 +410,7 @@ interface TikTokPostInfo {
     };
     let W = 720;
     let H = 1280;
-    const sizeFor = (w: number, h: number): [number, number] => {
-      if (!w || !h || !isFinite(w) || !isFinite(h)) return [W || 720, H || 1280];
-      // Clamp extreme aspect ratios (9:16 to 16:10) so PiP never stretches too wide or skinny.
-      const ratio = Math.max(0.5625, Math.min(1.6, w / h));
-      const cw = ratio >= 1 ? MAX : Math.round(MAX * ratio);
-      const ch = ratio >= 1 ? Math.round(MAX / ratio) : MAX;
-      return [Math.max(2, Math.round(cw / 2) * 2), Math.max(2, Math.round(ch / 2) * 2)];
-    };
+    const sizeFor = (w: number, h: number): [number, number] => computePipSize(w, h, W, H, MAX);
 
     const images = new Map<string, HTMLImageElement>();
     const loadImage = (srcUrl: string): HTMLImageElement | null => {

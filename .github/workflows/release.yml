@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag matches Cargo.toml version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $m = Select-String -Path Cargo.toml -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $m) { throw "Could not find version in Cargo.toml" }
+          $ver = $m.Matches[0].Groups[1].Value
+          if ($tag -ne "v$ver") {
+            throw "Git tag '$tag' does not match Cargo.toml version 'v$ver'"
+          }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install, typecheck, test, and build UI bundles
+        working-directory: ui
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+          node --check dist/tiktok.js
+          node --check dist/instagram.js
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy & release tests
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test --release
+
+      - name: Install WiX 5 Toolset
+        shell: pwsh
+        run: |
+          $dotnetTools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $env:PATH = "$dotnetTools;$env:PATH"
+          Add-Content -Path $env:GITHUB_PATH -Value $dotnetTools
+          dotnet tool update --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
+
+      - name: Build MSI, portable EXE, and ZIP
+        shell: pwsh
+        run: |
+          .\installer\build.ps1
+          $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
+          Copy-Item -Force (Join-Path $targetDir "release\rotmaxxing.exe") dist\RotMaxxing.exe
+          Compress-Archive -Path dist\RotMaxxing.exe -DestinationPath dist\RotMaxxing-windows-x64.zip -Force
+          $hashes = Get-FileHash dist\RotMaxxing-x64.msi, dist\RotMaxxing.exe, dist\RotMaxxing-windows-x64.zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" }
+          Set-Content -Path dist\SHA256SUMS.txt -Value ($hashes -join "`n") -Encoding utf8NoBOM
+          $body = @(
+            "## RotMaxxing ${{ github.ref_name }}",
+            "",
+            "### Checksums (SHA-256)",
+            '```text',
+            ($hashes -join "`n"),
+            '```'
+          ) -join "`n"
+          Set-Content -Path dist\release-notes.md -Value $body -Encoding utf8NoBOM
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          gh release view "${{ github.ref_name }}" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release ${{ github.ref_name }} already exists; skipping creation."
+            exit 0
+          }
+          gh release create "${{ github.ref_name }}" `
+            dist\RotMaxxing-x64.msi `
+            dist\RotMaxxing.exe `
+            dist\RotMaxxing-windows-x64.zip `
+            dist\SHA256SUMS.txt `
+            --title "RotMaxxing ${{ github.ref_name }}" `
+            --notes-file dist\release-notes.md `
+            --generate-notes

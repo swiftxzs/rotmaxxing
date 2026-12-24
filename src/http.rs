@@ -36,49 +36,36 @@ struct ParsedUrl {
     path: String,
 }
 
+use url::Url;
+
 fn parse_https_url(url: &str) -> Result<ParsedUrl, String> {
-    if url.chars().any(|c| c.is_control()) {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("URL contains invalid control characters".into());
     }
-    let no_frag = url.split('#').next().unwrap_or(url);
-    let rest = no_frag
+    let after_scheme = url
         .strip_prefix("https://")
         .ok_or_else(|| "Only HTTPS URLs are allowed".to_string())?;
-    let (auth, path) = match rest.find(['/', '\\', '?']) {
-        Some(i) if rest.as_bytes()[i] == b'\\' => {
-            return Err("Invalid backslash in URL authority".into());
-        }
-        Some(i) if rest.as_bytes()[i] == b'?' => (&rest[..i], format!("/{}", &rest[i..])),
-        Some(i) => (&rest[..i], rest[i..].to_string()),
-        None => (rest, "/".to_string()),
-    };
-    if auth.contains('@') {
+    let auth_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    if after_scheme[..auth_end].contains('\\') {
+        return Err("Invalid backslash in URL authority".into());
+    }
+    let parsed = Url::parse(url).map_err(|_| "Invalid HTTPS URL".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Only HTTPS URLs are allowed".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("URLs with embedded credentials are not allowed".into());
     }
-    let (host, port) = if let Some(after_open) = auth.strip_prefix('[') {
-        let (ipv6, tail) = after_open
-            .split_once(']')
-            .ok_or_else(|| "Invalid IPv6 URL host".to_string())?;
-        let port = if tail.is_empty() {
-            443
-        } else if let Some(p) = tail.strip_prefix(':') {
-            p.parse::<u16>().map_err(|_| "Invalid URL port".to_string())?
-        } else {
-            return Err("Invalid IPv6 URL authority".into());
-        };
-        (ipv6.to_string(), port)
-    } else {
-        match auth.rsplit_once(':') {
-            Some((h, p)) => (
-                h.to_string(),
-                p.parse::<u16>().map_err(|_| "Invalid URL port".to_string())?,
-            ),
-            None => (auth.to_string(), 443),
-        }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Missing URL host".to_string())?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let path = match parsed.query() {
+        Some(q) => format!("{}?{q}", parsed.path()),
+        None => parsed.path().to_string(),
     };
-    if host.is_empty() {
-        return Err("Missing URL host".into());
-    }
     Ok(ParsedUrl { host, port, path })
 }
 

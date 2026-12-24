@@ -5,6 +5,7 @@
   "description": "TypeScript WebView2 injected scripts for RotMaxxing",
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test": "esbuild src/helpers.ts --bundle --format=esm --target=es2022 --outfile=dist/helpers.mjs && node --test tests/helpers.test.mjs",
     "build": "esbuild src/tiktok.ts src/instagram.ts --bundle --format=iife --target=es2022 --minify --outdir=dist --charset=utf8"
   },
   "devDependencies": {

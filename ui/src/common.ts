@@ -2,6 +2,7 @@
 // Imported by site-specific entrypoints (ui/src/tiktok.ts, ui/src/instagram.ts)
 // and bundled into standalone IIFEs via esbuild.
 
+import { matchesMutedKeyword, parseMutedKeywords } from './helpers';
 import type { ActionKind, AllowedKey, Filters, SiteAdapter, SiteMsg } from './types';
 
 const HIDDEN_ATTR = 'data-rotmaxxing-hidden';
@@ -65,10 +66,7 @@ export function getFilters(): Filters {
 }
 
 export function mutedWords(): string[] {
-  return String(filters.mutedKeywords || '')
-    .split(/[\n,]+/)
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+  return parseMutedKeywords(filters.mutedKeywords);
 }
 
 export function sleep(ms: number): Promise<void> {
@@ -233,9 +231,8 @@ export function registerAdapter(adapter: SiteAdapter): void {
         hideEl(adapter.feedItem(node.parentElement));
       } else if (filters.hideSuggested && adapter.id === 'instagram' && SUGGESTED.includes(text.toLowerCase())) {
         hideEl(node.parentElement ? node.parentElement.closest('article') : null);
-      } else if (kw.length) {
-        const low = text.toLowerCase();
-        if (kw.some((w) => low.includes(w))) hideEl(adapter.feedItem(node.parentElement));
+      } else if (matchesMutedKeyword(text, kw)) {
+        hideEl(adapter.feedItem(node.parentElement));
       }
     });
   }
@@ -957,6 +954,7 @@ export function registerAdapter(adapter: SiteAdapter): void {
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       sendIpc({ t: 'url', u: lastUrl });
+      if (adapter.onUrlChange) adapter.onUrlChange();
     }
   };
   const origPushState = history.pushState.bind(history);
@@ -979,6 +977,7 @@ export function registerAdapter(adapter: SiteAdapter): void {
     'Ctrl+,': 'settings',
     'Ctrl+L': 'address',
     'Ctrl+D': 'download',
+    'Ctrl+Shift+D': 'download_clipboard',
     'Ctrl+R': 'reload',
     'F5': 'reload',
     'Alt+ArrowLeft': 'back',

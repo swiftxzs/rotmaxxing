@@ -99,8 +99,8 @@
 - **Decluttered floating action pill:** A compact `30 px`-tall translucent horizontal glass pill (**Like**, **Save**, **Download**, **Volume**) tucked neatly below the PiP titlebar — never overlapping center controls, the progress bar, or native buttons — tracking PiP moves and resizes smoothly via `SetWindowPos`.
 - **Inline volume slider & mute:** Click the speaker icon to mute/unmute, hover it to expand an inline **0–100% horizontal volume slider** (click or drag), or scroll over the speaker/slider.
 - **Effortless skipping:** Scroll the **mouse wheel** (down = next, up = previous) or press your mouse's **Forward / Back side buttons** anywhere over the PiP window.
-- **Calm aspect-ratio transitions & Lock PiP Size:** Ignores minor (<10%) aspect-ratio differences, clamps extreme ratios (`9:16`–`16:10`), settles smoothly to your pinned corner, and includes a **Lock PiP window size** toggle in Settings if you never want PiP to resize.
-- **TikTok photo-post PiP & global hotkeys:** Supports TikTok photo slideshows in PiP, plus optional system-wide hotkeys (`Ctrl+Alt+←/→/P/L`).
+- **Calm aspect-ratio transitions, persisted layout & Lock PiP Size:** Remembers your preferred PiP window size and corner across restarts (DPI- and multi-monitor-aware), ignores minor (<10%) aspect-ratio differences, clamps extreme ratios (`9:16`–`16:10`), settles smoothly to your pinned corner, and includes a **Lock PiP window size** toggle in Settings if you never want PiP to resize.
+- **TikTok photo-post PiP & global hotkeys:** Supports TikTok photo slideshows in PiP, multi-locale Instagram Like/Save/Audio controls (18+ languages), plus optional system-wide hotkeys (`Ctrl+Alt+←/→/P/L`).
 
 ### Playback, Viewing & Capture
 - **Speed control:** Cycle `1× / 1.5× / 2×` in the dock, or **hold `Space`** for instant `2×` speed.
@@ -114,23 +114,24 @@
 - **WebView2 network blocker:** Cancels Google/Meta/TikTok ad & analytics domains, numbered/regional TikTok telemetry servers (`mcs`/`mon`/`log`), and Instagram logging/beacon endpoints, with a live blocked counter in the dock.
 - **Feed scrubbing & DOM filters:** Strips sponsored posts from TikTok JSON responses before they load and hides sponsored items in the DOM.
 - **Muted Keywords & Hashtags:** Comma-separated words or hashtags to automatically hide or skip matching posts.
+- **Instagram DMs-only mode:** Keeps `/direct/inbox/` (and login/2FA flows) accessible while blocking Home, Reels, and Explore feeds.
 - **Distraction toggles:** Hide Sponsored posts, Suggested posts, TikTok Shop, Reels tab, Explore, LIVE, engagement counts, and Grayscale mode.
 
 ### Downloads & Watch History (`Ctrl+D`)
-- **Videos, Audio-only (MP3) & Carousels:** In-page download buttons plus `Ctrl+D`, a unified paste-URL bar with a **Video / MP3** segmented toggle, and queue filter tabs (**All / Active / Done / Failed**). Videos and MP3s use [yt-dlp](https://github.com/yt-dlp/yt-dlp) (auto-downloaded and SHA-256 verified on first use, or bring your own path); photos & multi-image carousels download directly at full resolution via native WinHTTP.
+- **Quality presets, MP3 & Carousels:** In-page download buttons, `Ctrl+D`, one-click clipboard downloads (`Ctrl+Shift+D` or inline dock button when Clipboard Link Watcher is on), a unified paste-URL bar with **Best / 1080p / 720p / MP3** presets, and queue filter tabs (**All / Active / Done / Failed**). Videos and MP3s use [yt-dlp](https://github.com/yt-dlp/yt-dlp) (auto-downloaded and SHA-256 verified on first use) with automatic `ffmpeg` detection; photos & multi-image carousels download directly at full resolution via native WinHTTP.
 - **Hardened cookie handoff:** Passes signed-in session cookies to `yt-dlp` in temporary `cookies-*.txt` files that are overwritten with zeroes before deletion and swept on startup and clean shutdown.
 - **Parallel queue & Watch History:** Up to 2 concurrent downloads with progress, speed, ETA, cancel, retry, platform-tinted `TT`/`IG` badges, and **Show in folder**, plus a local **Recently Watched** list of your last 50 posts.
 
 ### Screen Time, Quiet Hours & Focus
 - **Daily counter & 7-day stacked chart:** Live foreground timer in the dock (amber near limit, crimson when over) and a color-coded 7-day TikTok (cyan) / Instagram (rose) stacked breakdown with a dashed daily-limit threshold line (60-day local retention).
-- **Daily limit & Quiet Hours:** Pause all media and show a break dialog with per-platform time totals when your daily limit is reached or during scheduled Quiet Hours (`HH:MM`–`HH:MM`, supports midnight wraparound like `23:00`–`07:00`).
+- **Combined & per-platform daily limits + Quiet Hours:** Set an overall daily limit and/or separate TikTok and Instagram daily budgets, plus scheduled Quiet Hours (`HH:MM`–`HH:MM`, supports midnight wraparound like `23:00`–`07:00`). Limits scope cleanly per platform so hitting one site's budget doesn't lock out the other or your Downloads/Settings.
 - **Focus controls:** Configurable start platform & start feed (Home / Following), **Pause on tab switch**, **Pause on blur**, and **Mute on blur** (auto-unmutes on refocus).
 
 ### Memory, Power-User & Security
 - **Memory & Battery Saver:** Lazy tab loading, 1.5 s hidden-tab suspension (0% CPU), dock-strip framebuffer shrinking while browsing, configurable idle unload (10 min default, 2 min on battery), optional `--enable-low-end-device-mode`, optional `--disable-gpu`, and one-click **Clear WebView2 Cache** (preserves sign-ins).
-- **Strict TypeScript Site Scripts:** Injected TikTok and Instagram scripts live under `ui/src/` (`strict: true`, `noUncheckedIndexedAccess: true`), share a typed `SiteMsg` IPC contract matching `src/ipc.rs`, and compile via `esbuild` into standalone browser IIFEs (`ui/dist/`).
-- **Customization & backups:** Multi-account `--profile=<name>`, `%APPDATA%\RotMaxxing\custom.css`, JSON Settings & Usage **Export / Import**, custom HTTP/SOCKS proxy, optional **Clipboard Link Watcher**, and per-site **Sign Out**.
-- **Hardened host & fail-closed updater:** Typed, 16 MiB-capped IPC validator (`src/ipc.rs`), native WinHTTP client with HTTPS-only redirects (`src/http.rs`), and an auto-updater with rate-limit-free GitHub fallback, fail-closed SHA-256 MSI verification, and a PowerShell-free `--finish-update` helper.
+- **Strict TypeScript Site Scripts:** Injected TikTok and Instagram scripts live under `ui/src/` (`strict: true`, `noUncheckedIndexedAccess: true`), share a typed `SiteMsg` IPC contract matching `src/ipc.rs`, include unit-tested pure helpers (`ui/tests/helpers.test.mjs`), and compile via `esbuild` into standalone browser IIFEs (`ui/dist/`).
+- **Profiles, customization & backups:** Built-in **Profile Switcher** in Settings → Accounts & Updates (plus `--profile=<name>` CLI flag), `%APPDATA%\RotMaxxing\custom.css`, resilient JSON Settings & Usage **Export / Import**, custom HTTP/SOCKS proxy, **Clipboard Link Watcher**, and per-site **Sign Out**.
+- **Hardened host & fail-closed updater:** Typed, 16 MiB-capped IPC validator (`src/ipc.rs`), RFC 3986 `url` parsing, native WinHTTP client with HTTPS-only redirects (`src/http.rs`), and an auto-updater with rate-limit-free GitHub fallback, fail-closed SHA-256 MSI verification, and a PowerShell-free `--finish-update` helper.
 
 ---
 
@@ -161,6 +162,7 @@
 | `Ctrl+3` / `Ctrl+,` | Open Downloads & History / Settings |
 | `Ctrl+L` | Focus & select-all address / search bar |
 | `Ctrl+D` | Download current post |
+| `Ctrl+Shift+D` | Download TikTok/Instagram link from clipboard |
 | `Ctrl+Shift+P` | Toggle Picture in Picture |
 | `Ctrl+Shift+T` | Toggle Always on Top |
 | `Ctrl+Shift+V` | Toggle Split View (TikTok + Instagram) |
@@ -205,10 +207,11 @@ RotMaxxing has **zero analytics, telemetry, or third-party servers**. It connect
 Requires [Node.js](https://nodejs.org) (20+) and [Rust](https://rustup.rs) (MSVC toolchain) on Windows 10/11:
 
 ```powershell
-# 1. Typecheck and bundle the injected WebView2 TypeScript scripts (ui/src -> ui/dist)
+# 1. Typecheck, test, and bundle the injected WebView2 TypeScript scripts (ui/src -> ui/dist)
 Push-Location ui
 npm ci
 npm run typecheck
+npm test
 npm run build
 Pop-Location
 
@@ -229,21 +232,23 @@ To build the per-user `.msi` installer (requires [WiX 5](https://wixtoolset.org/
 | Path | Role |
 | --- | --- |
 | `src/main.rs` | Window, `egui` event loop, WebView2 views, split view, tab lifecycle, screen time & quiet hours |
-| `src/ui.rs` | Native Rust `egui` UI (dock, categorized Settings + search, Screen Time chart, Downloads + filters, modal) |
+| `src/ui/` | Modular native Rust `egui` UI (`dock.rs`, `downloads.rs`, `settings.rs`, `widgets.rs`, `mod.rs`) |
 | `src/egui_gdi.rs` | Software GDI rasterizer (dock-strip fast path), Segoe UI SemiBold/Consolas font loader, Win32 input bridge |
 | `src/ipc.rs` | Typed, size-bounded IPC message parser and validator for site scripts |
 | `src/pip_overlay.rs` | Layered Win32 horizontal PiP pill (Like/Save/Download/Volume + inline slider + wheel/side-button skip) |
-| `src/win.rs` | Win32 & WebView2 bindings (blocker, dark titlebar, tray, global hotkeys, DWM-VSync PiP) |
-| `src/http.rs` | Native WinHTTP HTTPS client (HTTPS-only redirects) |
-| `src/downloads.rs` | Download queue (`yt-dlp` video/MP3, WinHTTP photos, zero-wiped temp cookies) |
+| `src/win.rs` | Win32 & WebView2 bindings (blocker, dark titlebar, tray, global hotkeys, DPI-aware PiP persistence) |
+| `src/http.rs` | Native WinHTTP HTTPS client (RFC 3986 `url` parsing, HTTPS-only redirects) |
+| `src/downloads.rs` | Download queue (`yt-dlp` quality presets & MP3, `ffmpeg` detection, WinHTTP photos, zero-wiped temp cookies) |
 | `src/update.rs` | GitHub release check (API + web fallback), fail-closed SHA-256 MSI verification, `--finish-update` runner |
-| `src/platforms.rs` | Site URLs, OAuth hosts, post/media URL matchers, and ad/tracker blocklist |
-| `src/store.rs` | Atomic JSON persistence and defaults |
+| `src/platforms.rs` | Site URLs, OAuth hosts, DMs-only path policy, post/media URL matchers, and ad/tracker blocklist |
+| `src/store.rs` | Typed `serde` config & usage schemas with resilient per-field JSON merge and atomic persistence |
 | `ui/src/types.ts` | Strict IPC (`SiteMsg`), filter, adapter, and WebView2/DOM global type contracts |
+| `ui/src/helpers.ts` | Pure, unit-tested helpers (TikTok ad scrubbing, Instagram payload/aria matchers, PiP sizing, DMs-only path check) |
 | `ui/src/common.ts` | Shared page-script runtime (filters, keywords, PiP controls, speed, volume, frame grab, clean view) |
 | `ui/src/tiktok.ts` | TikTok adapter (JSON ad scrubbing, PiP mirror, photo PiP, Like/Save, skip) |
-| `ui/src/instagram.ts` | Instagram adapter (feed filtering, Reels/carousel download, auto-unmute, Like/Save) |
+| `ui/src/instagram.ts` | Instagram adapter (DMs-only guard, feed filtering, Reels/carousel download, auto-unmute, multi-locale Like/Save) |
 | `installer/` | WiX 5 `.msi` definition and build script |
+| `packaging/` | Ready-to-submit Scoop and WinGet package manifests |
 
 </details>
 

@@ -530,16 +530,61 @@ pub fn brand_browser_windows(browser_pid: u32) {
 struct PipSize {
     hwnd: isize,
     area: f64,
+    dpi: u32,
     right: bool,
     bottom: bool,
     corner: (i32, i32),
     sizing: bool,
+    has_saved_prefs: bool,
     /// When the window was first seen (event time, ms): while it opens the
     /// browser sizes it in several steps, and the last of them is what's kept.
     since: u32,
 }
-static PIP: std::sync::Mutex<PipSize> =
-    std::sync::Mutex::new(PipSize { hwnd: 0, area: 0.0, right: false, bottom: false, corner: (0, 0), sizing: false, since: 0 });
+static PIP: std::sync::Mutex<PipSize> = std::sync::Mutex::new(PipSize {
+    hwnd: 0,
+    area: 0.0,
+    dpi: 96,
+    right: false,
+    bottom: false,
+    corner: (0, 0),
+    sizing: false,
+    has_saved_prefs: false,
+    since: 0,
+});
+
+/// Seed preferred PiP area & pinned corner from persisted `settings.json`.
+pub fn load_pip_prefs(prefs: crate::store::PipPrefs) {
+    if !prefs.area.is_finite()
+        || prefs.area < 40_000.0
+        || !rect_on_any_monitor(prefs.corner_x - 200, prefs.corner_y - 200, 400, 400)
+    {
+        return;
+    }
+    if let Ok(mut p) = PIP.lock() {
+        p.area = prefs.area;
+        p.dpi = prefs.dpi.clamp(96, 480);
+        p.right = prefs.right;
+        p.bottom = prefs.bottom;
+        p.corner = (prefs.corner_x, prefs.corner_y);
+        p.has_saved_prefs = true;
+    }
+}
+
+/// Snapshot current PiP area & corner so it can be persisted on exit.
+pub fn snapshot_pip_prefs() -> Option<crate::store::PipPrefs> {
+    let p = PIP.lock().ok()?;
+    if !p.area.is_finite() || p.area < 40_000.0 {
+        return None;
+    }
+    Some(crate::store::PipPrefs {
+        area: p.area,
+        right: p.right,
+        bottom: p.bottom,
+        corner_x: p.corner.0,
+        corner_y: p.corner.1,
+        dpi: p.dpi.max(96),
+    })
+}
 static PIP_HWND_FAST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 /// The page is changing the picture's shape: the browser is resizing the window
 /// to follow it, and nothing else may touch the window meanwhile.
@@ -579,18 +624,26 @@ pub fn clear_pip_hwnd() {
 /// party resizes the window at a time, so the browser never loses track of it.
 pub fn pip_settled() {
     PIP_BUSY.store(false, Ordering::SeqCst);
+    pip_fit_spring(30);
+}
+
+fn pip_fit_spring(delay_ms: u64) {
     let run = PIP_FIT.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
-        use windows::Win32::Foundation::RECT;
-        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER};
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        use windows::Win32::Foundation::{POINT, RECT};
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+        };
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         let stop = || PIP_FIT.load(Ordering::SeqCst) != run || PIP_BUSY.load(Ordering::SeqCst) || mouse_down();
         if stop() {
             return;
         }
         let Ok(p) = PIP.lock() else { return };
-        if p.hwnd == 0 || p.sizing || p.area <= 0.0 {
+        if p.hwnd == 0 || p.sizing || !p.area.is_finite() || p.area <= 0.0 {
             return;
         }
         let hwnd = HWND(p.hwnd as _);
@@ -602,19 +655,25 @@ pub fn pip_settled() {
         if w < 100.0 || h < 100.0 {
             return;
         }
-        // Same shape, the user's area (never narrower than the browser allows).
+        // Same shape, the user's DPI-adjusted area (never narrower than the browser allows).
         let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as f64;
+        let saved_dpi = p.dpi.max(96) as f64;
+        let target_area = p.area * (dpi / saved_dpi).powi(2);
         let min_w = (240.0 * dpi / 96.0).ceil();
-        let k = ((p.area / (w * h)).sqrt()).max(min_w / w);
+        let k = ((target_area / (w * h)).sqrt()).max(min_w / w);
         let (right, bottom, corner) = (p.right, p.bottom, p.corner);
         drop(p);
         let from = (r.left as f64, r.top as f64, w, h);
         let (tw, th) = (w * k, h * k);
         let mut tx = if right { corner.0 as f64 - tw } else { corner.0 as f64 };
         let mut ty = if bottom { corner.1 as f64 - th } else { corner.1 as f64 };
-        // Clamp target rect to the monitor work area so aspect changes near edges stay on-screen.
+        // Clamp against the monitor that owns the target corner (supports secondary monitors).
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) }.as_bool() {
+        let mon = unsafe {
+            let by_pt = MonitorFromPoint(POINT { x: corner.0, y: corner.1 }, MONITOR_DEFAULTTONEAREST);
+            if !by_pt.is_invalid() { by_pt } else { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }
+        };
+        if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
             let work = mi.rcWork;
             let max_x = (work.right as f64 - tw).max(work.left as f64);
             let max_y = (work.bottom as f64 - th).max(work.top as f64);
@@ -627,8 +686,6 @@ pub fn pip_settled() {
         }
         let omega = 2.0 * std::f64::consts::PI / 0.16;
         let start = std::time::Instant::now();
-        // Sync each spring step to DWM VSync (60/120/144 Hz) instead of Windows'
-        // 15.6 ms default sleep timer, eliminating resize stutter.
         #[link(name = "dwmapi")]
         unsafe extern "system" {
             fn DwmFlush() -> i32;
@@ -700,9 +757,11 @@ unsafe extern "system" fn on_pip_moved(
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let work = if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() { mi.rcWork } else { r };
             p.area = (w * h) as f64;
+            p.dpi = dpi.max(96);
             p.right = (r.left + r.right) / 2 > (work.left + work.right) / 2;
             p.bottom = (r.top + r.bottom) / 2 > (work.top + work.bottom) / 2;
             p.corner = (if p.right { r.right } else { r.left }, if p.bottom { r.bottom } else { r.top });
+            p.has_saved_prefs = true;
         };
         let Ok(mut p) = PIP.lock() else { return };
         if p.hwnd != hwnd.0 as isize {
@@ -710,9 +769,17 @@ unsafe extern "system" fn on_pip_moved(
             PIP_HWND_FAST.store(hwnd.0 as isize, Ordering::Relaxed);
             p.sizing = false;
             p.since = time;
-            pin(&mut p);
+            let restore_saved = p.has_saved_prefs && p.area.is_finite() && p.area >= 40_000.0;
+            if !restore_saved {
+                pin(&mut p);
+            }
             drop(p);
             crate::pip_overlay::wake();
+            if restore_saved {
+                // Apply saved PiP corner & size after Chromium finishes its initial layout,
+                // without clearing PIP_BUSY if an aspect-ratio change is already in flight.
+                pip_fit_spring(160);
+            }
             return;
         }
         if event == EVENT_SYSTEM_MOVESIZESTART {
@@ -725,10 +792,18 @@ unsafe extern "system" fn on_pip_moved(
             pin(&mut p);
             return;
         }
-        // The user dragging or resizing it (a mouse button is down; the browser
-        // doesn't always report its own resizing as a move/size loop), or the
-        // window just opening: that's the size and place to keep.
-        if mouse_down() || p.sizing || time.wrapping_sub(p.since) < 250 {
+        // Only treat mouse_down() as dragging PiP if the pointer is actually over the PiP window
+        // (avoids clobbering saved prefs while clicking the dock PiP button during initial open).
+        let cursor_in_pip = || {
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).is_ok()
+                && pt.x >= r.left - 12
+                && pt.x <= r.right + 12
+                && pt.y >= r.top - 12
+                && pt.y <= r.bottom + 12
+        };
+        let user_dragging = p.sizing || (mouse_down() && cursor_in_pip());
+        if user_dragging || (!p.has_saved_prefs && time.wrapping_sub(p.since) < 250) {
             PIP_FIT.fetch_add(1, Ordering::SeqCst);
             if !p.sizing {
                 pin(&mut p);

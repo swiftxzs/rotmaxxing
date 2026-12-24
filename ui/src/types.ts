@@ -9,6 +9,7 @@ export type AllowedKey =
   | 'settings'
   | 'address'
   | 'download'
+  | 'download_clipboard'
   | 'pip'
   | 'fullscreen'
   | 'topmost'
@@ -62,6 +63,7 @@ export interface Filters {
   mutedKeywords?: string;
   volumeCap?: number;
   lockPipSize?: boolean;
+  dmsOnlyInstagram?: boolean;
 }
 
 export type SiteId = 'tiktok' | 'instagram';
@@ -93,6 +95,7 @@ export interface SiteAdapter {
   action: (kind: ActionKind) => ActionTarget | null;
   skip: (dir: number) => void;
   onStart?: () => void;
+  onUrlChange?: () => void;
 }
 
 export interface TikTokAdStats {

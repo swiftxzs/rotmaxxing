@@ -9,6 +9,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     for src in [
         "ui/src/types.ts",
+        "ui/src/helpers.ts",
         "ui/src/common.ts",
         "ui/src/tiktok.ts",
         "ui/src/instagram.ts",
@@ -34,6 +35,7 @@ fn main() {
 fn check_ui_bundles() {
     let srcs = [
         "ui/src/types.ts",
+        "ui/src/helpers.ts",
         "ui/src/common.ts",
         "ui/src/tiktok.ts",
         "ui/src/instagram.ts",

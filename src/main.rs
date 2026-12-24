@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ipc::SiteMsg;
 use platforms::Platform;
 use serde_json::{json, Value};
-use store::JsonFile;
+use store::{DownloadQuality, DownloadsFileData, Settings, TypedJsonFile, UsageData, WindowState};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{ElementState, Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -86,12 +86,13 @@ enum Ev {
     Title(&'static str, String),
     PageLoad(&'static str, bool, String),
     Navigate(&'static str, String),
+    RedirectInPlace(&'static str, String),
     External(String),
     ElementFullscreen(&'static str, bool),
     Downloads,
     MediaUrl(&'static str, Option<String>),
     Suspend(&'static str),
-    YtdlpStatus(Option<(String, String)>),
+    YtdlpStatus(Option<(String, String)>, Option<String>),
     YtdlpProgress(f32),
     YtdlpFetchDone(Result<(String, String), String>),
     UpdateFound(update::Release),
@@ -100,6 +101,16 @@ enum Ev {
     Quit,
     PipAction(String),
     Helper(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum LimitScope {
+    #[default]
+    None,
+    Combined,
+    TikTok,
+    Instagram,
+    Quiet,
 }
 
 #[derive(Default)]
@@ -115,6 +126,7 @@ struct App {
     hwnd: isize,
     ctx: WebContext,
     profile: String,
+    profiles: Vec<String>,
     profile_dir: PathBuf,
     gui: egui_gdi::EguiGdi,
     ui_state: UiState,
@@ -131,9 +143,9 @@ struct App {
     blurred: bool,
     ytdlp_checked: bool,
     hidden_since: HashMap<&'static str, Instant>,
-    settings: JsonFile,
-    usage: JsonFile,
-    dl_file: JsonFile,
+    settings: TypedJsonFile<Settings>,
+    usage: TypedJsonFile<UsageData>,
+    dl_file: TypedJsonFile<DownloadsFileData>,
     dl: downloads::Downloads,
     dl_items: Vec<downloads::Item>,
     history: Vec<(String, String)>,
@@ -143,10 +155,18 @@ struct App {
     dl_dirty: bool,
     blocked: Arc<AtomicU64>,
     block_on: Arc<AtomicBool>,
+    dms_only_ig: Arc<AtomicBool>,
     element_fullscreen: bool,
     limit_shown: bool,
+    limit_scope: LimitScope,
     limit_reason: String,
-    snooze_until: Instant,
+    snooze_combined: Instant,
+    snooze_tiktok: Instant,
+    snooze_instagram: Instant,
+    snooze_quiet: Instant,
+    ig_dms_redirect_at: Option<Instant>,
+    ig_dms_redirect_count: u8,
+    prev_clip_watcher: bool,
     next_tick: Instant,
     usage_saved: Instant,
     update: Option<update::Release>,
@@ -194,7 +214,7 @@ fn start_override() -> Option<&'static str> {
 fn profile_arg() -> String {
     std::env::args()
         .find_map(|a| a.strip_prefix("--profile=").map(String::from))
-        .map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect::<String>())
+        .map(|s| store::sanitize_profile_name(&s))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "default".into())
 }
@@ -257,7 +277,15 @@ impl App {
     // ---- views ---------------------------------------------------------------
 
     fn start_url(&self, p: &Platform) -> String {
-        if self.settings.str(&format!("startPage.{}", p.id)) == "following" { p.following } else { p.home }.to_string()
+        if p.id == "instagram" && self.settings.data.filters.dms_only_instagram {
+            return platforms::INSTAGRAM_DMS.to_string();
+        }
+        let pref = if p.id == "tiktok" {
+            self.settings.data.start_page.tiktok.as_str()
+        } else {
+            self.settings.data.start_page.instagram.as_str()
+        };
+        if pref == "following" { p.following } else { p.home }.to_string()
     }
 
     fn site_rect(&self, id: &str) -> Rect {
@@ -282,7 +310,7 @@ impl App {
     fn create_site(&mut self, p: &'static Platform, url: String) {
         let id = p.id;
         let px = self.proxy.clone();
-        let defaults = self.settings.get("filters").to_string();
+        let defaults = serde_json::to_string(&self.settings.data.filters).unwrap_or_else(|_| "{}".into());
         let custom_css = std::fs::read_to_string(store::config_dir().join("custom.css")).unwrap_or_default();
         let custom_js = if custom_css.trim().is_empty() {
             String::new()
@@ -292,6 +320,7 @@ impl App {
         let site_js = if id == "tiktok" { TIKTOK_JS } else { INSTAGRAM_JS };
         let init = format!("window.__RD_DEFAULT_FILTERS = {defaults};\n{custom_js}{site_js}");
         let dl_dir = self.dl_dir.clone();
+        let dms_only_ig = self.dms_only_ig.clone();
 
         let (p1, p2, p3, p4, p5) = (px.clone(), px.clone(), px.clone(), px.clone(), px.clone());
         let bounds = self.site_rect(id);
@@ -308,7 +337,14 @@ impl App {
                 let _ = p1.send_event(Ev::SiteIpc(id, req.into_body()));
             })
             .with_navigation_handler(move |url| {
-                if !platforms::is_web(&url) || p.owns(&url) || platforms::is_auth(&url) {
+                if !platforms::is_web(&url) || platforms::is_auth(&url) {
+                    return true;
+                }
+                if p.owns(&url) {
+                    if id == "instagram" && dms_only_ig.load(Ordering::Relaxed) && !platforms::is_instagram_dms_allowed(&url) {
+                        let _ = p2.send_event(Ev::RedirectInPlace("instagram", platforms::INSTAGRAM_DMS.to_string()));
+                        return false;
+                    }
                     return true;
                 }
                 let _ = match platforms::platform_for(&url) {
@@ -414,9 +450,17 @@ impl App {
             self.ytdlp_checked = true;
             self.check_ytdlp();
         }
+        if next == "settings" {
+            self.profiles = store::list_profiles(&self.profile);
+        }
+        self.refresh_limit_state();
         self.layout();
-        if let Some(wv) = self.sites.get(next) {
-            let _ = wv.focus();
+        if !self.limit_shown {
+            if let Some(wv) = self.sites.get(next) {
+                let _ = wv.focus();
+            } else {
+                self.window.set_focus();
+            }
         } else {
             self.window.set_focus();
         }
@@ -443,9 +487,75 @@ impl App {
                 self.create_site(p, url);
             }
         }
+        self.refresh_limit_state();
         self.layout();
         self.update_window_title();
         self.gui.dirty = true;
+    }
+
+    fn redirect_in_place(&mut self, id: &'static str, url: &str) {
+        if id == "instagram" {
+            let now = Instant::now();
+            if self.ig_dms_redirect_at.is_some_and(|t| now.duration_since(t) < Duration::from_secs(4)) {
+                self.ig_dms_redirect_count = self.ig_dms_redirect_count.saturating_add(1);
+                if self.ig_dms_redirect_count > 3 {
+                    return; // Break potential login/2FA redirect loops.
+                }
+            } else {
+                self.ig_dms_redirect_at = Some(now);
+                self.ig_dms_redirect_count = 1;
+            }
+        }
+        if let Some(wv) = self.sites.get(id) {
+            win::resume(&wv.webview());
+            let _ = wv.load_url(url);
+        }
+    }
+
+    fn check_limit_for_view(&self, page: &'static str, split_view: bool) -> Option<(LimitScope, &'static str)> {
+        if !split_view && !is_platform(page) {
+            return None;
+        }
+        let now = Instant::now();
+        let (tt_secs, ig_secs) = self.usage_today();
+        let total = tt_secs + ig_secs;
+        let combined_lim = self.settings.data.daily_limit_minutes;
+        let tt_lim = self.settings.data.tiktok_limit_minutes;
+        let ig_lim = self.settings.data.instagram_limit_minutes;
+        let quiet = in_quiet_hours(&self.settings.data.quiet_start, &self.settings.data.quiet_end, win::local_minutes());
+
+        if quiet && now > self.snooze_quiet {
+            return Some((LimitScope::Quiet, "Quiet hours active"));
+        }
+        if combined_lim > 0 && total >= combined_lim * 60 && now > self.snooze_combined {
+            return Some((LimitScope::Combined, "Daily limit reached"));
+        }
+        let check_tt = split_view || page == "tiktok";
+        let check_ig = split_view || page == "instagram";
+        if check_tt && tt_lim > 0 && tt_secs >= tt_lim * 60 && now > self.snooze_tiktok {
+            return Some((LimitScope::TikTok, "TikTok daily limit reached"));
+        }
+        if check_ig && ig_lim > 0 && ig_secs >= ig_lim * 60 && now > self.snooze_instagram {
+            return Some((LimitScope::Instagram, "Instagram daily limit reached"));
+        }
+        None
+    }
+
+    fn refresh_limit_state(&mut self) {
+        if let Some((scope, why)) = self.check_limit_for_view(self.page, self.split_view) {
+            if !self.limit_shown {
+                for wv in self.sites.values() {
+                    let _ = wv.evaluate_script(PAUSE_JS);
+                }
+            }
+            self.limit_shown = true;
+            self.limit_scope = scope;
+            self.limit_reason = why.into();
+        } else {
+            self.limit_shown = false;
+            self.limit_scope = LimitScope::None;
+            self.limit_reason.clear();
+        }
     }
 
     fn hide_site(&mut self, id: &'static str) {
@@ -453,17 +563,17 @@ impl App {
             return;
         }
         self.hidden_since.insert(id, Instant::now());
-        if self.settings.bool("unloadHidden") {
+        if self.settings.data.unload_hidden {
             self.sites.remove(id);
             self.info.remove(id);
             return;
         }
         let Some(wv) = self.sites.get(id) else { return };
-        let pause = self.settings.bool("pauseOnSwitch");
+        let pause = self.settings.data.pause_on_switch;
         if pause {
             let _ = wv.evaluate_script(PAUSE_JS);
         }
-        if pause && self.settings.bool("sleepHidden") {
+        if pause && self.settings.data.sleep_hidden {
             let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
             let px = self.proxy.clone();
             std::thread::spawn(move || {
@@ -522,7 +632,7 @@ impl App {
         let id = if is_platform(self.page) {
             self.page
         } else {
-            platforms::get(&self.settings.str("startPlatform")).map(|p| p.id).unwrap_or("tiktok")
+            platforms::get(&self.settings.data.start_platform).map(|p| p.id).unwrap_or("tiktok")
         };
         let p = platforms::get(id).unwrap();
         let url = match text.strip_prefix('@') {
@@ -543,7 +653,7 @@ impl App {
         self.history.retain(|(_, u)| u != clean);
         self.history.insert(0, (id.to_string(), clean.to_string()));
         self.history.truncate(50);
-        self.usage.data["history"] = json!(self.history);
+        self.usage.data.history = self.history.clone();
         self.usage.touch();
     }
 
@@ -553,8 +663,8 @@ impl App {
     }
 
     fn usage_today(&self) -> (u64, u64) {
-        let d = &self.usage.data["days"][win::today()];
-        (d["tiktok"].as_u64().unwrap_or(0), d["instagram"].as_u64().unwrap_or(0))
+        let d = self.usage.data.days.get(&win::today()).copied().unwrap_or_default();
+        (d.tiktok, d.instagram)
     }
 
     fn update_window_title(&self) {
@@ -576,7 +686,7 @@ impl App {
         self.dl_pending = false;
         self.dl_last_emit = Instant::now();
         self.dl_items = self.dl.items();
-        self.dl_file.data = json!({ "items": &self.dl_items });
+        self.dl_file.data.items = self.dl_items.clone();
         self.dl_dirty = true;
         self.gui.dirty = true;
     }
@@ -598,9 +708,32 @@ impl App {
         self.dl_dir.lock().unwrap().clone()
     }
 
-    fn add_download(&self, url: String, platform: Option<&str>, audio_only: bool) {
+    fn add_download(&self, url: String, platform: Option<&str>, quality: DownloadQuality) {
         let cookies = self.cookies_for(platform);
-        self.dl.add(url, platform.map(String::from), cookies, self.download_dir(), self.settings.str("ytdlpPath"), audio_only);
+        self.dl.add(
+            url,
+            platform.map(String::from),
+            cookies,
+            self.download_dir(),
+            self.settings.data.ytdlp_path.clone(),
+            quality,
+        );
+    }
+
+    fn download_clipboard(&mut self) {
+        let Some(txt) = egui_gdi::get_clipboard() else {
+            self.toast("Clipboard is empty.");
+            return;
+        };
+        let url = txt.trim().to_string();
+        if platforms::is_web(&url) {
+            let p = platforms::platform_for(&url).map(|p| p.id);
+            let q = self.settings.data.download_quality;
+            self.add_download(url, p, q);
+            self.toast(if q.is_audio_only() { "Downloading clipboard link as MP3" } else { "Downloading clipboard link" });
+        } else {
+            self.toast("Clipboard does not contain a valid link.");
+        }
     }
 
     fn download_current(&mut self) {
@@ -616,10 +749,11 @@ impl App {
     }
 
     fn check_ytdlp(&self) {
-        let (dl, custom, px) = (self.dl.clone(), self.settings.str("ytdlpPath"), self.proxy.clone());
+        let (dl, custom, px) = (self.dl.clone(), self.settings.data.ytdlp_path.clone(), self.proxy.clone());
         std::thread::spawn(move || {
-            let res = dl.find_ytdlp(&custom).map(|y| (y.version, y.path));
-            let _ = px.send_event(Ev::YtdlpStatus(res));
+            let ytdlp = dl.find_ytdlp(&custom).map(|y| (y.version, y.path));
+            let ffmpeg = dl.find_ffmpeg();
+            let _ = px.send_event(Ev::YtdlpStatus(ytdlp, ffmpeg));
         });
     }
 
@@ -664,7 +798,6 @@ impl App {
         };
         let dl_dir = self.download_dir().to_string_lossy().to_string();
         let usage_today = self.usage_today();
-        let limit_minutes = self.settings.get("dailyLimitMinutes").as_u64().unwrap_or(0);
         let blocked = self.blocked.load(Ordering::Relaxed);
 
         let snap = UiSnapshot {
@@ -678,8 +811,7 @@ impl App {
             can_fwd,
             blocked,
             usage_today,
-            usage_days: &self.usage.data["days"],
-            limit_minutes,
+            usage: &self.usage.data,
             limit_shown: self.limit_shown,
             limit_reason: &self.limit_reason,
             bar_color: bar_color.as_deref(),
@@ -688,6 +820,7 @@ impl App {
             history: &self.history,
             download_dir: &dl_dir,
             profile: &self.profile,
+            profiles: &self.profiles,
             update: self.update.as_ref(),
         };
 
@@ -707,11 +840,18 @@ impl App {
         }
     }
 
-    fn apply_runtime_settings(&mut self, prev_filters: Option<&Value>) {
-        self.block_on.store(self.settings.bool("blockTrackers"), Ordering::Relaxed);
-        self.auto_update.store(self.settings.bool("checkUpdates"), Ordering::Relaxed);
-        win::set_global_hotkeys(self.settings.bool("globalHotkeys"));
-        let dl_dir = match self.settings.str("downloadDir") {
+    fn apply_runtime_settings(&mut self, prev_filters: Option<&store::FilterSettings>) {
+        self.block_on.store(self.settings.data.block_trackers, Ordering::Relaxed);
+        self.auto_update.store(self.settings.data.check_updates, Ordering::Relaxed);
+        let dms_only = self.settings.data.filters.dms_only_instagram;
+        let was_dms_only = self.dms_only_ig.swap(dms_only, Ordering::Relaxed);
+        win::set_global_hotkeys(self.settings.data.global_hotkeys);
+        if self.settings.data.clipboard_watcher && !self.prev_clip_watcher {
+            // Sync current clipboard sequence so toggling the watcher on doesn't fire on stale links.
+            self.last_clip_seq = win::clipboard_seq();
+        }
+        self.prev_clip_watcher = self.settings.data.clipboard_watcher;
+        let dl_dir = match self.settings.data.download_dir.as_str() {
             d if !d.is_empty() => PathBuf::from(d),
             _ => std::env::var_os("USERPROFILE")
                 .map(PathBuf::from)
@@ -720,13 +860,22 @@ impl App {
                 .join("RotMaxxing"),
         };
         *self.dl_dir.lock().unwrap() = dl_dir;
-        let filters = self.settings.get("filters").clone();
-        if prev_filters.is_none_or(|before| *before != filters) {
-            let js = format!("window.__rdSetFilters && window.__rdSetFilters({filters})");
+        let filters = &self.settings.data.filters;
+        if prev_filters.is_none_or(|before| before != filters)
+            && let Ok(f_json) = serde_json::to_string(filters)
+        {
+            let js = format!("window.__rdSetFilters && window.__rdSetFilters({f_json})");
             for wv in self.sites.values() {
                 let _ = wv.evaluate_script(&js);
             }
         }
+        if dms_only && !was_dms_only
+            && self.info.get("instagram").is_none_or(|i| !platforms::is_instagram_dms_allowed(&i.url))
+        {
+            self.redirect_in_place("instagram", platforms::INSTAGRAM_DMS);
+        }
+        self.refresh_limit_state();
+        self.layout();
     }
 
     fn inject_custom_css(&self, id: &'static str) {
@@ -759,11 +908,11 @@ impl App {
             UiCmd::Nav(a) => self.nav(a),
             UiCmd::Go(text) => self.go(&text),
             UiCmd::DownloadCurrent => self.download_current(),
-            UiCmd::DownloadUrl(url, audio_only) => {
+            UiCmd::DownloadUrl(url, quality) => {
                 if platforms::is_web(&url) {
                     let p = platforms::platform_for(&url).map(|p| p.id);
-                    self.add_download(url, p, audio_only);
-                    self.toast(if audio_only { "Added MP3 to downloads" } else { "Added to downloads" });
+                    self.add_download(url, p, quality);
+                    self.toast(if quality.is_audio_only() { "Added MP3 to downloads" } else { "Added to downloads" });
                 } else {
                     self.toast("That is not a valid link.");
                 }
@@ -771,12 +920,12 @@ impl App {
             UiCmd::DownloadCancel(id) => self.dl.cancel(&id),
             UiCmd::DownloadRetry(id) => {
                 let cookies = self.cookies_for(self.dl.platform_of(&id).as_deref());
-                self.dl.retry(&id, cookies, self.download_dir(), self.settings.str("ytdlpPath"));
+                self.dl.retry(&id, cookies, self.download_dir(), self.settings.data.ytdlp_path.clone());
             }
             UiCmd::DownloadClear => self.dl.clear_finished(),
             UiCmd::ClearHistory => {
                 self.history.clear();
-                self.usage.data["history"] = json!([]);
+                self.usage.data.history.clear();
                 self.usage.touch();
                 self.usage.save_if_dirty();
                 self.toast("Watch history cleared");
@@ -800,19 +949,18 @@ impl App {
                 }
             }
             UiCmd::SetSetting(partial) => {
-                let before = self.settings.get("filters").clone();
-                let before_ytdlp = self.settings.str("ytdlpPath");
-                store::merge(&mut self.settings.data, &partial);
-                self.settings.touch();
+                let before = self.settings.data.filters.clone();
+                let before_ytdlp = self.settings.data.ytdlp_path.clone();
+                self.settings.merge_partial(&partial);
                 self.apply_runtime_settings(Some(&before));
-                if self.settings.str("ytdlpPath") != before_ytdlp {
+                if self.settings.data.ytdlp_path != before_ytdlp {
                     self.check_ytdlp();
                 }
             }
             UiCmd::ChooseDownloadDir => {
                 let current = self.download_dir().to_string_lossy().to_string();
                 if let Some(dir) = win::pick_folder(self.hwnd, &current) {
-                    store::merge(&mut self.settings.data, &json!({ "downloadDir": dir }));
+                    self.settings.data.download_dir = dir.clone();
                     self.settings.touch();
                     *self.dl_dir.lock().unwrap() = PathBuf::from(dir);
                 }
@@ -850,22 +998,26 @@ impl App {
                 if let Some(path) = win::pick_json_file(self.hwnd, false) {
                     match std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
                         Some(v) if v.is_object() => {
-                            if let Some(s) = v.get("settings").filter(|x| x.is_object()) {
-                                store::merge(&mut self.settings.data, s);
-                                self.settings.touch();
+                            let mut imported = false;
+                            if let Some(s) = v.get("settings").filter(|x| x.is_object())
+                                && self.settings.merge_partial(s)
+                            {
+                                imported = true;
                                 self.apply_runtime_settings(None);
                             }
-                            if let Some(u) = v.get("usage").filter(|x| x.is_object()) {
-                                store::merge(&mut self.usage.data, u);
-                                if !self.usage.data["days"].is_object() {
-                                    self.usage.data["days"] = json!({});
-                                }
-                                self.history = serde_json::from_value(self.usage.data["history"].clone()).unwrap_or_default();
-                                self.usage.touch();
+                            if let Some(u) = v.get("usage").filter(|x| x.is_object())
+                                && self.usage.merge_partial(u)
+                            {
+                                imported = true;
+                                self.history = self.usage.data.history.clone();
                                 self.usage.save_if_dirty();
                             }
-                            self.ui_state.bufs_init = false;
-                            self.toast("Backup imported");
+                            if imported {
+                                self.ui_state.bufs_init = false;
+                                self.toast("Backup imported");
+                            } else {
+                                self.toast("Backup contained no valid settings or usage data");
+                            }
                         }
                         _ => self.toast("Invalid backup JSON file"),
                     }
@@ -915,14 +1067,34 @@ impl App {
                     self.toast("Signed out");
                 }
             }
+            UiCmd::LaunchProfile(name) => {
+                let clean = store::sanitize_profile_name(&name);
+                if clean.is_empty() {
+                    return;
+                }
+                let _ = std::fs::create_dir_all(store::profile_config_dir(&clean));
+                self.profiles = store::list_profiles(&self.profile);
+                if let Ok(exe) = std::env::current_exe() {
+                    let arg = format!("--profile={clean}");
+                    match std::process::Command::new(exe).arg(arg).spawn() {
+                        Ok(_) => self.toast(&format!("Launched profile \"{clean}\"")),
+                        Err(e) => self.toast(&format!("Could not launch profile: {e}")),
+                    }
+                }
+            }
             UiCmd::LimitSnooze(min) => {
-                self.snooze_until = Instant::now() + Duration::from_secs(min * 60);
-                self.limit_shown = false;
+                let until = Instant::now() + Duration::from_secs(min * 60);
+                match self.limit_scope {
+                    LimitScope::Quiet => self.snooze_quiet = until,
+                    LimitScope::Combined => self.snooze_combined = until,
+                    LimitScope::TikTok => self.snooze_tiktok = until,
+                    LimitScope::Instagram => self.snooze_instagram = until,
+                    LimitScope::None => {}
+                }
+                self.refresh_limit_state();
                 self.layout();
             }
             UiCmd::LimitClose => {
-                self.limit_shown = false;
-                self.snooze_until = Instant::now() + Duration::from_secs(60);
                 for wv in self.sites.values() {
                     let _ = wv.evaluate_script(PAUSE_JS);
                 }
@@ -1009,12 +1181,18 @@ impl App {
                     SiteMsg::Url(u) => {
                         self.info.entry(id).or_default().url = u.clone();
                         self.record_history(id, &u);
+                        if id == "instagram"
+                            && self.settings.data.filters.dms_only_instagram
+                            && !platforms::is_instagram_dms_allowed(&u)
+                        {
+                            self.redirect_in_place("instagram", platforms::INSTAGRAM_DMS);
+                        }
                         self.gui.dirty = true;
                     }
                     SiteMsg::Download { url, video, images, name, had_images_field } => {
                         if !images.is_empty() {
                             let n = images.len();
-                            self.dl.add_pictures(url.clone(), Some(id.into()), name, images, self.download_dir(), self.settings.str("ytdlpPath"));
+                            self.dl.add_pictures(url.clone(), Some(id.into()), name, images, self.download_dir(), self.settings.data.ytdlp_path.clone());
                             if !video {
                                 self.toast(&format!("Downloading {n} picture{}", if n == 1 { "" } else { "s" }));
                             }
@@ -1026,8 +1204,9 @@ impl App {
                             });
                         }
                         if video {
-                            self.add_download(url, Some(id), false);
-                            self.toast("Downloading video");
+                            let q = self.settings.data.download_quality;
+                            self.add_download(url, Some(id), q);
+                            self.toast(if q.is_audio_only() { "Downloading MP3" } else { "Downloading video" });
                         }
                     }
                     SiteMsg::Key(k) if self.page == id || self.split_view => {
@@ -1053,10 +1232,18 @@ impl App {
                 }
                 if !started {
                     self.inject_custom_css(id);
+                    if id == "instagram"
+                        && self.settings.data.filters.dms_only_instagram
+                        && platforms::is_web(&url)
+                        && !platforms::is_instagram_dms_allowed(&url)
+                    {
+                        self.redirect_in_place("instagram", platforms::INSTAGRAM_DMS);
+                    }
                 }
                 self.gui.dirty = true;
             }
             Ev::Navigate(id, url) => self.navigate(id, &url),
+            Ev::RedirectInPlace(id, url) => self.redirect_in_place(id, &url),
             Ev::External(url) => win::open_external(&url),
             Ev::ElementFullscreen(id, on) if self.page == id || self.split_view => {
                 self.element_fullscreen = on;
@@ -1065,8 +1252,9 @@ impl App {
             }
             Ev::ElementFullscreen(_, _) => {}
             Ev::Downloads => self.dl_pending = true,
-            Ev::YtdlpStatus(st) => {
+            Ev::YtdlpStatus(st, ff) => {
                 self.ui_state.ytdlp_status = st;
+                self.ui_state.ffmpeg_status = ff;
                 self.gui.dirty = true;
             }
             Ev::YtdlpProgress(f) => {
@@ -1167,8 +1355,9 @@ impl App {
             },
             Ev::MediaUrl(id, url) => match url {
                 Some(u) => {
-                    self.add_download(u, Some(id), false);
-                    self.toast("Added to downloads");
+                    let q = self.settings.data.download_quality;
+                    self.add_download(u, Some(id), q);
+                    self.toast(if q.is_audio_only() { "Added MP3 to downloads" } else { "Added to downloads" });
                 }
                 None => self.toast("No post found on screen. Open a post, or paste its link in Downloads."),
             },
@@ -1201,6 +1390,7 @@ impl App {
                 self.gui.dirty = true;
             }
             "download" => self.download_current(),
+            "download_clipboard" => self.download_clipboard(),
             "pip" => {
                 if let Some((_, wv)) = self.active() {
                     win::eval_with_gesture(&wv.webview(), PIP_JS);
@@ -1215,6 +1405,8 @@ impl App {
                 {
                     let clean = i.url.split(['?', '#']).next().unwrap_or(&i.url);
                     egui_gdi::set_clipboard(clean);
+                    // Ignore our own clipboard write so clipboard_watcher doesn't self-trigger.
+                    self.last_clip_seq = win::clipboard_seq();
                     self.toast("Copied clean link");
                 }
             }
@@ -1271,6 +1463,7 @@ impl App {
                 (false, ",") => Some("settings"),
                 (false, "l" | "\u{0c}") => Some("address"),
                 (false, "d" | "\u{04}") if !typing_in_ui => Some("download"),
+                (true, "d" | "\u{04}") if !typing_in_ui => Some("download_clipboard"),
                 (false, "r" | "\u{12}") if !typing_in_ui => Some("reload"),
                 (true, "p" | "\u{10}") if !typing_in_ui => Some("pip"),
                 (true, "t" | "\u{14}") if !typing_in_ui => Some("topmost"),
@@ -1323,14 +1516,20 @@ impl App {
         self.close_stale_sites();
 
         // Optional clipboard link watcher (zero-alloc sequence check).
-        if self.settings.bool("clipboardWatcher") {
+        if self.settings.data.clipboard_watcher {
             let seq = win::clipboard_seq();
             if seq != self.last_clip_seq {
                 self.last_clip_seq = seq;
                 if let Some(txt) = egui_gdi::get_clipboard() {
                     let t = txt.trim();
                     if platforms::is_post_url(t) {
-                        self.toast("TikTok/Instagram link copied — paste in bar or Downloads");
+                        let q = self.settings.data.download_quality;
+                        self.ui_state.set_toast_action(
+                            "Post link copied (Ctrl+Shift+D)",
+                            "Download",
+                            UiCmd::DownloadUrl(t.to_string(), q),
+                        );
+                        self.gui.dirty = true;
                     }
                 }
             }
@@ -1348,39 +1547,40 @@ impl App {
             return;
         }
         let today = win::today();
-        if !self.usage.data["days"].is_object() {
-            self.usage.data["days"] = json!({});
+        {
+            let day = self.usage.data.days.entry(today).or_default();
+            if self.split_view {
+                day.tiktok += TICK;
+                day.instagram += TICK;
+            } else if self.page == "instagram" {
+                day.instagram += TICK;
+            } else {
+                day.tiktok += TICK;
+            }
         }
-        let Some(days) = self.usage.data["days"].as_object_mut() else { return };
-        let day = days.entry(today).or_insert_with(|| json!({ "tiktok": 0, "instagram": 0 }));
-        let tracked = if is_platform(self.page) { self.page } else { "tiktok" };
-        day[tracked] = json!(day[tracked].as_u64().unwrap_or(0) + TICK);
-        let total = day["tiktok"].as_u64().unwrap_or(0) + day["instagram"].as_u64().unwrap_or(0);
-        while days.len() > 60 {
-            let oldest = days.keys().min().cloned().unwrap();
-            days.remove(&oldest);
+        while self.usage.data.days.len() > 60 {
+            if let Some(oldest) = self.usage.data.days.keys().next().cloned() {
+                self.usage.data.days.remove(&oldest);
+            } else {
+                break;
+            }
         }
         self.usage.touch();
 
-        let limit = self.settings.get("dailyLimitMinutes").as_u64().unwrap_or(0);
-        let quiet = in_quiet_hours(&self.settings.str("quietStart"), &self.settings.str("quietEnd"), win::local_minutes());
-        if ((limit > 0 && total >= limit * 60) || quiet) && Instant::now() > self.snooze_until {
-            self.limit_shown = true;
-            self.limit_reason = if quiet { "Quiet hours active".into() } else { "Daily limit reached".into() };
-            for wv in self.sites.values() {
-                let _ = wv.evaluate_script(PAUSE_JS);
-            }
+        let was_shown = self.limit_shown;
+        self.refresh_limit_state();
+        if self.limit_shown != was_shown {
             self.layout();
         }
         self.gui.dirty = true;
     }
 
     fn close_stale_sites(&mut self) {
-        let mut minutes = self.settings.get("closeHiddenAfter").as_u64().unwrap_or(0);
+        let mut minutes = self.settings.data.close_hidden_after;
         if minutes == 0 {
             return;
         }
-        if self.settings.bool("batterySaver") && win::on_battery() {
+        if self.settings.data.battery_saver && win::on_battery() {
             minutes = minutes.min(2);
         }
         let limit = Duration::from_secs(minutes * 60);
@@ -1412,12 +1612,12 @@ impl App {
                 return;
             }
             self.blurred = true;
-            if self.settings.bool("pauseOnBlur") {
+            if self.settings.data.pause_on_blur {
                 for wv in self.sites.values() {
                     let _ = wv.evaluate_script(PAUSE_JS);
                 }
             }
-            if self.settings.bool("muteOnBlur") {
+            if self.settings.data.mute_on_blur {
                 for wv in self.sites.values() {
                     let _ = wv.evaluate_script(MUTE_JS);
                 }
@@ -1425,7 +1625,7 @@ impl App {
         } else {
             let was_blurred = self.blurred;
             self.blurred = false;
-            if was_blurred && self.settings.bool("muteOnBlur") {
+            if was_blurred && self.settings.data.mute_on_blur {
                 for wv in self.sites.values() {
                     let _ = wv.evaluate_script(UNMUTE_JS);
                 }
@@ -1439,7 +1639,7 @@ impl App {
             return;
         }
         self.minimized = min;
-        if min && self.settings.bool("minimizeToTray") && !self.in_tray {
+        if min && self.settings.data.minimize_to_tray && !self.in_tray {
             self.in_tray = true;
             win::set_tray_icon(self.hwnd, true);
         }
@@ -1459,19 +1659,23 @@ impl App {
         }
         let scale = self.window.scale_factor();
         let maximized = self.window.is_maximized();
-        let mut w = json!({ "maximized": maximized });
         if !maximized {
             let size = self.window.inner_size().to_logical::<f64>(scale);
             if let Ok(pos) = self.window.outer_position() {
                 let pos = pos.to_logical::<f64>(scale);
-                w = json!({ "x": pos.x, "y": pos.y, "width": size.width, "height": size.height, "maximized": false });
+                self.settings.data.window = Some(WindowState {
+                    x: Some(pos.x),
+                    y: Some(pos.y),
+                    width: Some(size.width),
+                    height: Some(size.height),
+                    maximized: false,
+                });
             }
-        } else if let Some(prev) = self.settings.get("window").as_object() {
-            let mut prev = prev.clone();
-            prev.insert("maximized".into(), json!(true));
-            w = Value::Object(prev);
+        } else {
+            let mut prev = self.settings.data.window.clone().unwrap_or_default();
+            prev.maximized = true;
+            self.settings.data.window = Some(prev);
         }
-        store::merge(&mut self.settings.data, &json!({ "window": w }));
         self.settings.touch();
     }
 
@@ -1480,11 +1684,15 @@ impl App {
             win::remove_tray_icon_sync();
             self.in_tray = false;
         }
+        if let Some(pip) = win::snapshot_pip_prefs() {
+            self.settings.data.pip_prefs = Some(pip);
+            self.settings.touch();
+        }
         win::set_global_hotkeys(false);
         self.dl.sweep_temp_cookies();
         self.settings.save_if_dirty();
         self.usage.save_if_dirty();
-        self.dl_file.data = json!({ "items": self.dl.items() });
+        self.dl_file.data.items = self.dl.items();
         self.dl_file.touch();
         self.dl_file.save_if_dirty();
     }
@@ -1512,32 +1720,34 @@ fn main() {
     let proxy = event_loop.create_proxy();
 
     let cfg = store::profile_config_dir(&profile);
-    let settings = JsonFile::load(cfg.join("settings.json"), store::defaults());
-    let mut usage = JsonFile::load(cfg.join("usage.json"), json!({ "days": {}, "history": [] }));
-    if !usage.data["days"].is_object() {
-        usage.data["days"] = json!({});
+    let settings = TypedJsonFile::<Settings>::load(cfg.join("settings.json"));
+    let usage = TypedJsonFile::<UsageData>::load(cfg.join("usage.json"));
+    let dl_file = TypedJsonFile::<DownloadsFileData>::load(cfg.join("downloads.json"));
+    let saved = dl_file.data.items.clone();
+    let history = usage.data.history.clone();
+
+    if let Some(pip) = settings.data.pip_prefs {
+        win::load_pip_prefs(pip);
     }
-    let dl_file = JsonFile::load(cfg.join("downloads.json"), json!({ "items": [] }));
-    let saved: Vec<downloads::Item> = serde_json::from_value(dl_file.data["items"].clone()).unwrap_or_default();
-    let history: Vec<(String, String)> = serde_json::from_value(usage.data["history"].clone()).unwrap_or_default();
 
     let mut wb = WindowBuilder::new()
         .with_title("RotMaxxing")
         .with_min_inner_size(LogicalSize::new(720.0, 500.0))
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         .with_window_icon(Icon::from_resource(1, None).ok());
-    let w = settings.get("window");
-    if let (Some(width), Some(height)) = (w["width"].as_f64(), w["height"].as_f64()) {
-        let width = width.clamp(720.0, 7680.0);
-        let height = height.clamp(500.0, 4320.0);
-        wb = wb.with_inner_size(LogicalSize::new(width, height));
-        if let (Some(x), Some(y)) = (w["x"].as_f64(), w["y"].as_f64())
-            && win::rect_on_any_monitor(x as i32, y as i32, width as i32, height as i32)
-        {
-            wb = wb.with_position(LogicalPosition::new(x, y));
+    if let Some(w) = &settings.data.window {
+        if let (Some(width), Some(height)) = (w.width, w.height) {
+            let width = width.clamp(720.0, 7680.0);
+            let height = height.clamp(500.0, 4320.0);
+            wb = wb.with_inner_size(LogicalSize::new(width, height));
+            if let (Some(x), Some(y)) = (w.x, w.y)
+                && win::rect_on_any_monitor(x as i32, y as i32, width as i32, height as i32)
+            {
+                wb = wb.with_position(LogicalPosition::new(x, y));
+            }
         }
+        wb = wb.with_maximized(w.maximized);
     }
-    wb = wb.with_maximized(w["maximized"].as_bool().unwrap_or(false));
     let window = wb.build(&event_loop).expect("window");
     let hwnd = window.hwnd();
     win::set_window_app_id(windows::Win32::Foundation::HWND(hwnd as _));
@@ -1546,7 +1756,7 @@ fn main() {
     let phys = window.inner_size();
     let gui = egui_gdi::EguiGdi::new(window.scale_factor(), phys.width, phys.height);
 
-    let args = browser_args(settings.bool("lowMemory"), settings.bool("disableGpu"), &settings.str("proxyServer"));
+    let args = browser_args(settings.data.low_memory, settings.data.disable_gpu, &settings.data.proxy_server);
     let profile_dir = if profile == "default" {
         store::data_dir().join("WebView2")
     } else {
@@ -1554,7 +1764,7 @@ fn main() {
     };
     let ctx = WebContext::new(Some(profile_dir.clone()));
 
-    let dl_dir = match settings.str("downloadDir") {
+    let dl_dir = match settings.data.download_dir.as_str() {
         d if !d.is_empty() => PathBuf::from(d),
         _ => std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Downloads").join("RotMaxxing"),
     };
@@ -1568,16 +1778,24 @@ fn main() {
         let _ = pp.send_event(Ev::PipAction(kind));
     });
     let hp = proxy.clone();
-    win::init_helper(profile.clone(), settings.bool("globalHotkeys"), move |act| {
+    win::init_helper(profile.clone(), settings.data.global_hotkeys, move |act| {
         let _ = hp.send_event(Ev::Helper(act));
     });
 
+    let profiles = store::list_profiles(&profile);
+    let block_on = Arc::new(AtomicBool::new(settings.data.block_trackers));
+    let dms_only_ig = Arc::new(AtomicBool::new(settings.data.filters.dms_only_instagram));
+    let auto_update = Arc::new(AtomicBool::new(settings.data.check_updates));
+    let prev_clip_watcher = settings.data.clipboard_watcher;
+
     let mut app = App {
         hwnd,
-        block_on: Arc::new(AtomicBool::new(settings.bool("blockTrackers"))),
+        block_on,
+        dms_only_ig,
         window,
         ctx,
         profile,
+        profiles,
         profile_dir,
         gui,
         ui_state: UiState::default(),
@@ -1607,21 +1825,27 @@ fn main() {
         blocked: Arc::new(AtomicU64::new(0)),
         element_fullscreen: false,
         limit_shown: false,
+        limit_scope: LimitScope::None,
         limit_reason: String::new(),
-        snooze_until: Instant::now(),
+        snooze_combined: Instant::now(),
+        snooze_tiktok: Instant::now(),
+        snooze_instagram: Instant::now(),
+        snooze_quiet: Instant::now(),
+        ig_dms_redirect_at: None,
+        ig_dms_redirect_count: 0,
+        prev_clip_watcher,
         next_tick: Instant::now() + Duration::from_secs(5),
         usage_saved: Instant::now(),
         update: None,
-        auto_update: Arc::new(AtomicBool::new(true)),
+        auto_update,
         pip_tab: None,
         mods: (false, false, false),
         last_clip_seq: win::clipboard_seq(),
         _instance_guard: instance_guard,
     };
-    app.auto_update.store(app.settings.bool("checkUpdates"), Ordering::Relaxed);
 
     let start: &'static str = start_override()
-        .unwrap_or_else(|| platforms::get(&app.settings.str("startPlatform")).map(|p| p.id).unwrap_or("tiktok"));
+        .unwrap_or_else(|| platforms::get(&app.settings.data.start_platform).map(|p| p.id).unwrap_or("tiktok"));
     app.page = if start == "settings" { "downloads" } else { "settings" };
     app.show_page(start);
 
