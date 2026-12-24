@@ -16,18 +16,19 @@
 
   <p>
     <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-x64.msi">
-      <img src="https://img.shields.io/badge/Download_Installer_(.msi)-Recommended-ffffff?style=for-the-badge&labelColor=09090b" alt="Download Installer (.msi)">
+      <img src="https://img.shields.io/badge/Download_Installer_(.msi)-Recommended-22d3ee?style=for-the-badge&labelColor=0b0c10" alt="Download Installer (.msi)">
     </a>
     <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe">
-      <img src="https://img.shields.io/badge/Portable_.exe-~1.8_MB-27272a?style=for-the-badge&labelColor=18181b" alt="Portable .exe">
+      <img src="https://img.shields.io/badge/Portable_.exe-~1.9_MB-27272a?style=for-the-badge&labelColor=18181b" alt="Portable .exe">
     </a>
     <a href="https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip">
-      <img src="https://img.shields.io/badge/Portable_.zip-970_KB-27272a?style=for-the-badge&labelColor=18181b" alt="Portable .zip">
+      <img src="https://img.shields.io/badge/Portable_.zip-~960_KB-27272a?style=for-the-badge&labelColor=18181b" alt="Portable .zip">
     </a>
   </p>
 
   <p>
     <a href="#features">Features</a> ·
+    <a href="#screenshots">Screenshots</a> ·
     <a href="#install">Install</a> ·
     <a href="#keyboard-shortcuts">Shortcuts</a> ·
     <a href="#privacy--storage">Privacy</a> ·
@@ -45,12 +46,12 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Native Rust Shell (~1.8 MB)</h3>
-      No Electron, no bundled Chromium, and no extra WebView for the UI. The bottom dock, Settings, Downloads, History, and dialogs are drawn natively in Rust with <code>egui</code> + GDI using Windows' built-in Segoe UI font.
+      <h3>Native Rust Shell (~1.9 MB)</h3>
+      No Electron, no bundled Chromium, and no extra WebView for the UI. The Studio Obsidian dock, categorized Settings with live search, Downloads, Screen Time, and dialogs are drawn natively in Rust with <code>egui</code> + GDI using Windows' built-in Segoe UI SemiBold and Consolas fonts.
     </td>
     <td width="50%" valign="top">
       <h3>Upgraded Picture in Picture</h3>
-      Compact <code>30 px</code> floating glass pill (<b>Like · Save · Download · Volume</b>) with an inline 0–100% volume slider, scroll-wheel &amp; mouse side-button skipping, calm aspect-ratio transitions, optional locked PiP size, and TikTok photo-slideshow PiP.
+      Compact <code>30 px</code> floating glass pill (<b>Like · Save · Download · Volume</b>) with an inline 0–100% volume slider, scroll-wheel &amp; mouse side-button skipping, frame-paced TikTok PiP mirror, calm aspect-ratio transitions, optional locked PiP size, and TikTok photo-slideshow PiP.
     </td>
   </tr>
   <tr>
@@ -60,7 +61,24 @@
     </td>
     <td width="50%" valign="top">
       <h3>Zero-CPU Background Tabs</h3>
-      Sites load lazily on demand. Inactive tabs drop to low memory, suspend to <b>0% CPU</b> after 1.5 s, and auto-unload after 10 minutes (2 minutes on laptop battery) — without ever interrupting an active PiP window.
+      Sites load lazily on demand. Inactive tabs drop to low memory, suspend to <b>0% CPU</b> after 1.5 s, and auto-unload after 10 minutes (2 minutes on laptop battery) — with dock-only framebuffer rendering that minimizes RAM while browsing.
+    </td>
+  </tr>
+</table>
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screentime.png" alt="Screen Time 7-day stacked chart and daily limits" width="440"><br>
+      <sub><b>Screen Time</b> — 7-day TikTok &amp; Instagram breakdown with daily limit threshold</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/downloads.png" alt="Downloads queue with filter tabs and history" width="440"><br>
+      <sub><b>Downloads &amp; History</b> — Video/MP3 toggle, queue filters, and platform badges</sub>
     </td>
   </tr>
 </table>
@@ -70,7 +88,8 @@
 ## Features
 
 ### Desktop Shell & Navigation
-- **Pure-Rust UI & Windows polish:** Forced dark titlebar, dynamic bottom-bar tint matching the active page, single-instance window locking, unified taskbar grouping across main & PiP windows, and automatic window geometry persistence.
+- **Pure-Rust Studio Obsidian UI:** Categorized Settings rail (**General**, **Filters & Privacy**, **Screen Time**, **Downloads**, **Memory & System**, **Accounts & Updates**) with instant cross-category search, responsive narrow-window collapse, real Segoe UI SemiBold + Consolas monospace typography, forced dark titlebar, dynamic bottom-bar tint matching the active page, single-instance window locking, and unified taskbar grouping across main & PiP windows.
+- **Refined Bottom Dock (`44 px`):** Unified segmented platform switcher with live TikTok/Instagram indicator dots, inline search pill, vector Pin toggle, tabular speed/blocked/usage indicators, and live download count badges.
 - **Split View (`Ctrl+Shift+V`):** Watch TikTok and Instagram side-by-side in one window.
 - **Always on Top (`Ctrl+Shift+T`) & System Tray:** Pin the window above other apps or minimize cleanly to the Windows notification area.
 - **Smart Address & Search Bar (`Ctrl+L`):** Paste any TikTok/Instagram link (including `vm.tiktok.com`, `vt.tiktok.com`, `instagr.am`), type `@username` to jump straight to a profile, or type any query to search the active site. Cross-platform links route automatically; external links open in your default browser; OAuth sign-in pop-ups (Google, Apple, Facebook, X) work seamlessly.
@@ -98,17 +117,18 @@
 - **Distraction toggles:** Hide Sponsored posts, Suggested posts, TikTok Shop, Reels tab, Explore, LIVE, engagement counts, and Grayscale mode.
 
 ### Downloads & Watch History (`Ctrl+D`)
-- **Videos, Audio-only (MP3) & Carousels:** In-page download buttons plus `Ctrl+D` and manual link pasting in the Downloads tab. Videos and MP3s use [yt-dlp](https://github.com/yt-dlp/yt-dlp) (auto-downloaded and SHA-256 verified on first use, or bring your own path); photos & multi-image carousels download directly at full resolution via native WinHTTP.
+- **Videos, Audio-only (MP3) & Carousels:** In-page download buttons plus `Ctrl+D`, a unified paste-URL bar with a **Video / MP3** segmented toggle, and queue filter tabs (**All / Active / Done / Failed**). Videos and MP3s use [yt-dlp](https://github.com/yt-dlp/yt-dlp) (auto-downloaded and SHA-256 verified on first use, or bring your own path); photos & multi-image carousels download directly at full resolution via native WinHTTP.
 - **Hardened cookie handoff:** Passes signed-in session cookies to `yt-dlp` in temporary `cookies-*.txt` files that are overwritten with zeroes before deletion and swept on startup and clean shutdown.
-- **Parallel queue & Watch History:** Up to 2 concurrent downloads with progress, speed, ETA, cancel, retry, and **Show in Folder**, plus a local **Recently Watched** list of your last 50 posts.
+- **Parallel queue & Watch History:** Up to 2 concurrent downloads with progress, speed, ETA, cancel, retry, platform-tinted `TT`/`IG` badges, and **Show in folder**, plus a local **Recently Watched** list of your last 50 posts.
 
 ### Screen Time, Quiet Hours & Focus
-- **Daily counter & 7-day chart:** Live foreground timer in the dock and a 7-day stacked TikTok/Instagram breakdown (60-day local retention).
-- **Daily limit & Quiet Hours:** Pause all media and show a break dialog when your daily limit is reached or during scheduled Quiet Hours (`HH:MM`–`HH:MM`, supports midnight wraparound like `23:00`–`07:00`).
+- **Daily counter & 7-day stacked chart:** Live foreground timer in the dock (amber near limit, crimson when over) and a color-coded 7-day TikTok (cyan) / Instagram (rose) stacked breakdown with a dashed daily-limit threshold line (60-day local retention).
+- **Daily limit & Quiet Hours:** Pause all media and show a break dialog with per-platform time totals when your daily limit is reached or during scheduled Quiet Hours (`HH:MM`–`HH:MM`, supports midnight wraparound like `23:00`–`07:00`).
 - **Focus controls:** Configurable start platform & start feed (Home / Following), **Pause on tab switch**, **Pause on blur**, and **Mute on blur** (auto-unmutes on refocus).
 
 ### Memory, Power-User & Security
-- **Memory & Battery Saver:** Lazy tab loading, 1.5 s hidden-tab suspension (0% CPU), configurable idle unload (10 min default, 2 min on battery), optional `--enable-low-end-device-mode`, optional `--disable-gpu`, and one-click **Clear WebView2 Cache** (preserves sign-ins).
+- **Memory & Battery Saver:** Lazy tab loading, 1.5 s hidden-tab suspension (0% CPU), dock-strip framebuffer shrinking while browsing, configurable idle unload (10 min default, 2 min on battery), optional `--enable-low-end-device-mode`, optional `--disable-gpu`, and one-click **Clear WebView2 Cache** (preserves sign-ins).
+- **Strict TypeScript Site Scripts:** Injected TikTok and Instagram scripts live under `ui/src/` (`strict: true`, `noUncheckedIndexedAccess: true`), share a typed `SiteMsg` IPC contract matching `src/ipc.rs`, and compile via `esbuild` into standalone browser IIFEs (`ui/dist/`).
 - **Customization & backups:** Multi-account `--profile=<name>`, `%APPDATA%\RotMaxxing\custom.css`, JSON Settings & Usage **Export / Import**, custom HTTP/SOCKS proxy, optional **Clipboard Link Watcher**, and per-site **Sign Out**.
 - **Hardened host & fail-closed updater:** Typed, 16 MiB-capped IPC validator (`src/ipc.rs`), native WinHTTP client with HTTPS-only redirects (`src/http.rs`), and an auto-updater with rate-limit-free GitHub fallback, fail-closed SHA-256 MSI verification, and a PowerShell-free `--finish-update` helper.
 
@@ -119,8 +139,8 @@
 | Option | File | Notes |
 | --- | --- | --- |
 | **Installer *(recommended)*** | [RotMaxxing-x64.msi](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-x64.msi) | Per-user install (`%LOCALAPPDATA%\Programs\RotMaxxing`), no admin needed, Start menu & desktop shortcuts, in-app auto-updates |
-| **Portable `.exe`** | [RotMaxxing.exe](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe) | Single ~1.8 MB standalone binary — run anywhere |
-| **Portable `.zip`** | [RotMaxxing-windows-x64.zip](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip) | Compressed portable bundle (~970 KB) |
+| **Portable `.exe`** | [RotMaxxing.exe](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe) | Single ~1.9 MB standalone binary — run anywhere |
+| **Portable `.zip`** | [RotMaxxing-windows-x64.zip](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip) | Compressed portable bundle (~960 KB) |
 
 > **SmartScreen & Checksum:** Releases are currently unsigned, so Windows SmartScreen may prompt on first run (*More info → Run anyway*). You can verify the installer against the SHA-256 digest shown on the release page:
 > ```powershell
@@ -209,8 +229,8 @@ To build the per-user `.msi` installer (requires [WiX 5](https://wixtoolset.org/
 | Path | Role |
 | --- | --- |
 | `src/main.rs` | Window, `egui` event loop, WebView2 views, split view, tab lifecycle, screen time & quiet hours |
-| `src/ui.rs` | Native Rust `egui` UI (bottom dock, Settings, Downloads, History, daily-limit dialog) |
-| `src/egui_gdi.rs` | Software GDI rasterizer, Segoe UI font loader, and Win32 input/clipboard bridge |
+| `src/ui.rs` | Native Rust `egui` UI (dock, categorized Settings + search, Screen Time chart, Downloads + filters, modal) |
+| `src/egui_gdi.rs` | Software GDI rasterizer (dock-strip fast path), Segoe UI SemiBold/Consolas font loader, Win32 input bridge |
 | `src/ipc.rs` | Typed, size-bounded IPC message parser and validator for site scripts |
 | `src/pip_overlay.rs` | Layered Win32 horizontal PiP pill (Like/Save/Download/Volume + inline slider + wheel/side-button skip) |
 | `src/win.rs` | Win32 & WebView2 bindings (blocker, dark titlebar, tray, global hotkeys, DWM-VSync PiP) |
