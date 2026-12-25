@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/rotmaxxing-mark.svg" width="112" height="112" alt="RotMaxxing — Native Windows desktop app for TikTok and Instagram" />
+  <img src="assets/logo.png" width="112" height="112" alt="RotMaxxing — Native Windows desktop app for TikTok and Instagram" />
 </p>
 
 <h1 align="center">RotMaxxing — Lightweight Windows App for TikTok &amp; Instagram</h1>
