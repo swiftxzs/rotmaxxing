@@ -28,7 +28,9 @@
   <a href="#documentation">Docs</a>
 </p>
 
-![Schematic illustrations of upgraded Picture-in-Picture with a floating action pill, WebView2 ad and JSON feed filtering, and zero-CPU tab suspension with 7-day screen time tracking](docs/images/rotmaxxing-showcase.svg)
+<p align="center">
+  <img src="docs/images/rotmaxxing-demo.gif" alt="Live animated walkthrough of RotMaxxing — General, Filters & Privacy, Screen Time 7-day breakdown, Downloads, Memory & System, and Accounts & Updates" />
+</p>
 
 **RotMaxxing** is an open-source, native Windows shell for **TikTok** and **Instagram** built in **Rust (`egui` + direct Win32 + `webview2-com`)** with strict **TypeScript** site scripts running inside the OS-provided WebView2 runtime. No Electron, no bundled Chromium, and no extra UI WebView — just a ~1.8 MB native binary with zero telemetry.
 
@@ -191,6 +193,7 @@ To build the per-user `.msi` installer (requires WiX 5 with `WixToolset.UI.wixex
 | I want to… | Open |
 | --- | --- |
 | Download the latest `.msi`, `.exe`, or `.zip` | [GitHub Releases](https://github.com/swiftxzs/rotmaxxing/releases/latest) |
+| Read the product brief &amp; design system tokens | [PRODUCT.md](PRODUCT.md) · [DESIGN.md](DESIGN.md) |
 | Inspect Scoop &amp; WinGet package manifests | [`packaging/scoop`](packaging/scoop/rotmaxxing.json) · [`packaging/winget`](packaging/winget/swiftxzs.RotMaxxing.yaml) |
 | Report a bug or contribute | [Issues](https://github.com/swiftxzs/rotmaxxing/issues/new/choose) · [CONTRIBUTING.md](CONTRIBUTING.md) |
 | View CI builds &amp; release workflows | [GitHub Actions](https://github.com/swiftxzs/rotmaxxing/actions) |

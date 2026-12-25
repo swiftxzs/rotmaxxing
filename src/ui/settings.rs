@@ -92,7 +92,10 @@ pub(crate) fn draw_settings(
     egui::CentralPanel::default()
         .frame(Frame::new().fill(BG))
         .show(ctx, |ui| {
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ScrollArea::vertical()
+                .id_salt(("settings_tab_scroll", state.settings_tab as u8))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
                 page_container(ui, 700.0, |ui| {
                     if !wide {
                         ui.horizontal(|ui| {

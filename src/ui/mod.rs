@@ -206,7 +206,7 @@ pub(crate) const LINE_STRONG: Color32 = Color32::from_rgb(0x36, 0x3D, 0x52);
 
 pub(crate) const TEXT: Color32 = Color32::from_rgb(0xF3, 0xF5, 0xF8);
 pub(crate) const TEXT_SUB: Color32 = Color32::from_rgb(0xB8, 0xBF, 0xCE);
-pub(crate) const MUTED: Color32 = Color32::from_rgb(0x8B, 0x93, 0xA7);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(0x94, 0x9D, 0xB2);
 
 pub(crate) const ACCENT: Color32 = Color32::from_rgb(0x22, 0xD3, 0xEE);
 pub(crate) const ACCENT_DARK: Color32 = Color32::from_rgb(0x08, 0x91, 0xB2);
