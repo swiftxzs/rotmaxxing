@@ -1,12 +1,12 @@
 {
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Lightweight native Windows desktop app for TikTok and Instagram with upgraded PiP, ad/tracker blocking, downloads, and screen-time controls.",
   "homepage": "https://github.com/swiftxzs/rotmaxxing",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/swiftxzs/rotmaxxing/releases/download/v0.6.0/RotMaxxing-windows-x64.zip",
-      "hash": "f73b51ff7842f489bbd26a96a143eaada7f6ab3a21dcaf5897f7dce903af9660"
+      "url": "https://github.com/swiftxzs/rotmaxxing/releases/download/v0.6.1/RotMaxxing-windows-x64.zip",
+      "hash": "fc8165b2ad10ab5c364d87872245608908decc5b94a9acfd4fc3c2d503bebf81"
     }
   },
   "bin": "RotMaxxing.exe",

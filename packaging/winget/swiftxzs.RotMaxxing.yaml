@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
 PackageIdentifier: swiftxzs.RotMaxxing
-PackageVersion: 0.6.0
+PackageVersion: 0.6.1
 PackageLocale: en-US
 Publisher: RotMaxxing contributors
 PublisherUrl: https://github.com/swiftxzs/rotmaxxing
@@ -21,8 +21,8 @@ Installers:
   - Architecture: x64
     Scope: user
     InstallerType: msi
-    InstallerUrl: https://github.com/swiftxzs/rotmaxxing/releases/download/v0.6.0/RotMaxxing-x64.msi
-    InstallerSha256: E2A8BFB2A56AC3C3D3133B98B3091C11FB9CEA178E3052FD61A2CB458FA0BE94
+    InstallerUrl: https://github.com/swiftxzs/rotmaxxing/releases/download/v0.6.1/RotMaxxing-x64.msi
+    InstallerSha256: 428A459D7C1B4D3F3BC79DA73B4F95A05A1F3A188198F2F3AE1C778207D74104
     UpgradeCode: "{d7652952-9cce-4c99-a9e6-aa806fb184a2}"
     AppsAndFeaturesEntries:
       - DisplayName: RotMaxxing

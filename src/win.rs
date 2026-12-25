@@ -28,30 +28,61 @@ fn take_pwstr(p: PWSTR) -> String {
     s
 }
 
-/// Cancel ad and tracker requests. Only URLs matching the filters reach the
-/// handler, so normal traffic is untouched.
+/// Cancel ad/tracker requests and, when RAM Saver is enabled, block web fonts
+/// and ping/report beacons at the WebView2 layer. Only URLs/contexts matching
+/// registered filters cross into Rust, so normal traffic is untouched.
 pub fn install_blocker(
     core: &ICoreWebView2,
     env: ICoreWebView2Environment,
     enabled: Arc<AtomicBool>,
+    ram_saver: Arc<AtomicBool>,
     counter: Arc<AtomicU64>,
 ) -> windows::core::Result<()> {
     unsafe {
+        let c22 = windows::core::Interface::cast::<ICoreWebView2_22>(core).ok();
         for f in crate::platforms::block_filters() {
             let f = HSTRING::from(f);
-            match windows::core::Interface::cast::<ICoreWebView2_22>(core) {
-                Ok(c22) => c22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+            if let Some(ref c) = c22 {
+                c.AddWebResourceRequestedFilterWithRequestSourceKinds(
                     &f,
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
                     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-                )?,
-                Err(_) => core.AddWebResourceRequestedFilter(&f, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
+                )?;
+            } else {
+                core.AddWebResourceRequestedFilter(&f, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+            }
+        }
+        // Lightweight context-only filters for RAM Saver (web fonts & background beacons).
+        let star = HSTRING::from("*");
+        for ctx in [
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT,
+        ] {
+            if let Some(ref c) = c22 {
+                let _ = c.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    &star,
+                    ctx,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                );
+            } else {
+                let _ = core.AddWebResourceRequestedFilter(&star, ctx);
             }
         }
         let mut token = Default::default();
         core.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
+                let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                let _ = args.ResourceContext(&mut ctx);
+                let is_ram_saver_ctx = ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT
+                    || ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING
+                    || ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT;
+                if is_ram_saver_ctx && ram_saver.load(Ordering::Relaxed) {
+                    let resp = env.CreateWebResourceResponse(None, 403, &HSTRING::from("Blocked"), &HSTRING::new())?;
+                    args.SetResponse(&resp)?;
+                    return Ok(());
+                }
                 if !enabled.load(Ordering::Relaxed) {
                     return Ok(());
                 }
@@ -232,6 +263,8 @@ pub fn clipboard_seq() -> u32 {
 /// `Ctrl+Alt+L` Like) on a dedicated hidden Win32 helper window.
 static HELPER_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static DESIRED_HOTKEYS: AtomicBool = AtomicBool::new(false);
+static TRAY_VISIBLE: AtomicBool = AtomicBool::new(false);
+static WM_TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static HELPER_CB: std::sync::OnceLock<Box<dyn Fn(&'static str) + Send + Sync>> = std::sync::OnceLock::new();
 
 const WM_TRAY_CB: u32 = 0x8000 + 42;
@@ -249,9 +282,10 @@ pub fn init_helper(profile: String, initial_hotkeys: bool, cb: impl Fn(&'static 
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DispatchMessageW, GetMessageW, PostMessageW, RegisterClassW, TranslateMessage,
-            MSG, WNDCLASSW,
+            CreateWindowExW, DispatchMessageW, GetMessageW, PostMessageW, RegisterClassW,
+            RegisterWindowMessageW, TranslateMessage, MSG, WNDCLASSW,
         };
+        WM_TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         let Ok(hinst) = GetModuleHandleW(None) else { return };
         let cls = w!("RotMaxxingHelperWnd");
         let wc = WNDCLASSW {
@@ -279,13 +313,17 @@ pub fn init_helper(profile: String, initial_hotkeys: bool, cb: impl Fn(&'static 
 
 pub fn set_tray_icon(main_hwnd: isize, show: bool) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, ShowWindow, SW_HIDE, SW_RESTORE};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE};
     let h = HELPER_HWND.load(Ordering::SeqCst);
     unsafe {
         if h != 0 {
             let _ = PostMessageW(Some(HWND(h as _)), WM_SET_TRAY, WPARAM(show as usize), LPARAM(0));
         }
-        let _ = ShowWindow(HWND(main_hwnd as _), if show { SW_HIDE } else { SW_RESTORE });
+        let target = HWND(main_hwnd as _);
+        let _ = ShowWindow(target, if show { SW_HIDE } else { SW_RESTORE });
+        if !show {
+            let _ = SetForegroundWindow(target);
+        }
     }
 }
 
@@ -340,9 +378,34 @@ unsafe extern "system" fn helper_wnd_proc(
         DefWindowProcW, GetSystemMetrics, LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED,
         SM_CXSMICON, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
     };
+    let taskbar_msg = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
+    if taskbar_msg != 0 && msg == taskbar_msg && TRAY_VISIBLE.load(Ordering::Relaxed) {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: WM_TRAY_CB,
+            ..Default::default()
+        };
+        unsafe {
+            if let Ok(m) = GetModuleHandleW(None) {
+                let cx = GetSystemMetrics(SM_CXSMICON);
+                if let Ok(h) = LoadImageW(Some(m.into()), windows::core::PCWSTR(1 as _), IMAGE_ICON, cx, cx, LR_DEFAULTCOLOR | LR_SHARED) {
+                    nid.hIcon = HICON(h.0);
+                }
+            }
+            for (dst, src) in nid.szTip.iter_mut().zip("RotMaxxing (click to restore)".encode_utf16()) {
+                *dst = src;
+            }
+            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        }
+        return LRESULT(0);
+    }
     match msg {
         WM_SET_TRAY => {
             let show = wparam.0 != 0;
+            TRAY_VISIBLE.store(show, Ordering::Relaxed);
             let mut nid = NOTIFYICONDATAW {
                 cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
                 hWnd: hwnd,

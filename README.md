@@ -5,8 +5,8 @@
 <h1 align="center">RotMaxxing — Lightweight Windows App for TikTok &amp; Instagram</h1>
 
 <p align="center">
-  <strong>TikTok and Instagram in one ultra-light pure-Rust Windows desktop app (~2 MB).</strong><br/>
-  Upgraded Picture in Picture, WebView2 ad &amp; feed scrubbing, quality-preset downloads, Instagram DMs-only focus, and per-platform screen-time limits.
+  <strong>TikTok and Instagram in one ultra-light pure-Rust Windows desktop app (~1.8 MB).</strong><br/>
+  Upgraded Picture in Picture, WebView2 ad &amp; feed scrubbing, RAM Saver mode, quality-preset downloads, Instagram DMs-only focus, and per-platform screen-time limits.
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 
 ![Schematic illustrations of upgraded Picture-in-Picture with a floating action pill, WebView2 ad and JSON feed filtering, and zero-CPU tab suspension with 7-day screen time tracking](docs/images/rotmaxxing-showcase.svg)
 
-**RotMaxxing** is an open-source, native Windows shell for **TikTok** and **Instagram** built in **Rust (`egui` + GDI)** with strict **TypeScript** site scripts running inside the OS-provided WebView2 runtime. No Electron, no bundled Chromium, and no extra UI WebView — just a ~2.1 MB native binary with zero telemetry.
+**RotMaxxing** is an open-source, native Windows shell for **TikTok** and **Instagram** built in **Rust (`egui` + direct Win32 + `webview2-com`)** with strict **TypeScript** site scripts running inside the OS-provided WebView2 runtime. No Electron, no bundled Chromium, and no extra UI WebView — just a ~1.8 MB native binary with zero telemetry.
 
 > [!TIP]
 > **SmartScreen &amp; verification:** Releases are currently unsigned, so Windows SmartScreen may prompt on first run (*More info → Run anyway*). Every release publishes `SHA256SUMS.txt` and in-app updates verify the installer's SHA-256 checksum fail-closed.
@@ -41,12 +41,12 @@
 
 | Area | Key Capabilities | Highlights |
 | --- | --- | --- |
-| **Desktop Shell &amp; Split View** | Pure-Rust Studio Obsidian `44 px` dock with dynamic page-tint matching, categorized Settings with instant search, **Split View** (`Ctrl+Shift+V`), **Always on Top** (`Ctrl+Shift+T`), minimize to tray, smart `@username`/link search bar (`Ctrl+L`), and built-in **Profile Switcher** for isolated accounts. | `~2.1 MB exe` · `Split View` · `Profiles` |
+| **Desktop Shell &amp; Split View** | Pure-Rust Studio Obsidian `44 px` dock with dynamic page-tint matching, categorized Settings with instant search, **Split View** (`Ctrl+Shift+V`), **Always on Top** (`Ctrl+Shift+T`), minimize to tray, smart `@username`/link search bar (`Ctrl+L`), and built-in **Profile Switcher** for isolated accounts. | `~1.8 MB exe` · `Split View` · `Profiles` |
 | **Upgraded Picture in Picture** | Compact `30 px` translucent glass pill (**Like · Save · Download · Volume** + inline 0–100% slider), scroll-wheel &amp; mouse side-button post skipping, persisted PiP size &amp; corner (DPI &amp; multi-monitor aware), calm aspect-ratio transitions, **Lock PiP Size**, TikTok photo-slideshow PiP, multi-locale Instagram controls (18+ languages), and optional global hotkeys. | `Glass pill` · `Photo PiP` · `18+ locales` |
 | **Ad, Tracker &amp; Focus Filters** | WebView2 network blocker (ad networks, Meta/TikTok pixels, regional telemetry), TikTok JSON feed ad scrubbing, custom **Muted Keywords &amp; Hashtags**, **Instagram DMs-only mode** (blocks Home/Reels/Explore while keeping `/direct/inbox/` &amp; login), plus toggles for Shop, LIVE, Suggested, Reels, Explore, counts, and Grayscale. | `DMs-only IG` · `JSON scrub` · `Muted words` |
 | **Downloads &amp; Capture** | In-page buttons, `Ctrl+D`, one-click clipboard downloads (`Ctrl+Shift+D` or dock watcher button), **Best / 1080p / 720p / MP3** presets via SHA-256 verified `yt-dlp` with automatic `ffmpeg` detection, full-res WinHTTP carousel downloads, zero-wiped temp cookie files, lossless PNG frame grab (`Ctrl+Shift+S`), and clean link copy (`Ctrl+Shift+C`). | `Best/1080p/720p/MP3` · `Ctrl+Shift+D` |
 | **Screen Time &amp; Quiet Hours** | Live dock timer, 7-day stacked TikTok/Instagram breakdown chart (60-day retention), **combined + per-platform daily limits** with independent snoozes, **Quiet Hours** (`HH:MM`–`HH:MM` with midnight wrap), plus pause/mute on tab switch or window blur. | `Per-site limits` · `Quiet Hours` · `7-day chart` |
-| **Zero-CPU Memory &amp; Privacy** | Lazy tab loading, 1.5 s background-tab suspension (**0% CPU**), dock-strip framebuffer shrinking while browsing, auto-unload after 10 min (2 min on battery), optional low-memory / no-GPU / proxy flags, custom CSS, and resilient JSON Settings/Usage Export &amp; Import. | `0% CPU idle` · `Battery saver` · `Backups` |
+| **Zero-CPU Memory &amp; Privacy** | Lazy tab loading, 1.5 s background-tab suspension (**0% CPU**), **WebView2 RAM Saver mode** (blocks web fonts, beacons &amp; off-screen video preloads; caps JS heap at 256 MB &amp; renderer count to 1 with automatic `ProcessFailed` crash recovery), dock-strip framebuffer shrinking, auto-unload after 10 min (2 min on battery), custom CSS, and resilient JSON Export &amp; Import. | `RAM Saver` · `0% CPU idle` · `Backups` |
 
 ### Why people use RotMaxxing
 
@@ -79,8 +79,8 @@
 | Option | Download | Notes |
 | --- | --- | --- |
 | **Installer *(recommended)*** | [RotMaxxing-x64.msi](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-x64.msi) | Per-user install (`%LOCALAPPDATA%\Programs\RotMaxxing`), no admin needed, shortcuts &amp; in-app auto-updates |
-| **Portable `.exe`** | [RotMaxxing.exe](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe) | Single ~2.1 MB standalone executable — run anywhere |
-| **Portable `.zip`** | [RotMaxxing-windows-x64.zip](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip) | Compressed portable bundle (~1.1 MB) |
+| **Portable `.exe`** | [RotMaxxing.exe](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing.exe) | Single ~1.8 MB standalone executable — run anywhere |
+| **Portable `.zip`** | [RotMaxxing-windows-x64.zip](https://github.com/swiftxzs/rotmaxxing/releases/latest/download/RotMaxxing-windows-x64.zip) | Compressed portable bundle (~950 KB) |
 
 Windows 11 includes WebView2; Windows 10 users may need the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Verify checksums against `SHA256SUMS.txt`:
 
@@ -163,7 +163,9 @@ To build the per-user `.msi` installer (requires WiX 5 with `WixToolset.UI.wixex
 
 | Path | Role |
 | --- | --- |
-| `src/main.rs` | Window, `egui` event loop, WebView2 views, split view, tab lifecycle, screen time &amp; quiet hours |
+| `src/main.rs` | App state, event loop, split view, tab lifecycle, screen time, quiet hours, and crash recovery |
+| `src/native_window.rs` | Direct Win32 main window, DPI scaling, borderless fullscreen, cursor, and re-entrancy-safe message loop |
+| `src/webview.rs` | Direct `webview2-com` shared environment, child controllers, IPC origin filtering, accelerators, and cookies |
 | `src/ui/` | Modular native Rust `egui` UI (`dock.rs`, `downloads.rs`, `settings.rs`, `widgets.rs`, `mod.rs`) |
 | `src/egui_gdi.rs` | Software GDI rasterizer (dock-strip fast path), Segoe UI SemiBold/Consolas font loader, Win32 input bridge |
 | `src/ipc.rs` | Typed, size-bounded IPC message parser and validator for site scripts |

@@ -8,11 +8,13 @@ mod downloads;
 mod egui_gdi;
 mod http;
 mod ipc;
+mod native_window;
 mod pip_overlay;
 mod platforms;
 mod store;
 mod ui;
 mod update;
+mod webview;
 mod win;
 
 use std::collections::HashMap;
@@ -22,20 +24,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ipc::SiteMsg;
+use native_window::{EventProxy, NativeWindow, WinEvent, WindowInit};
 use platforms::Platform;
 use serde_json::{json, Value};
 use store::{DownloadQuality, DownloadsFileData, Settings, TypedJsonFile, UsageData, WindowState};
-use tao::dpi::{LogicalPosition, LogicalSize};
-use tao::event::{ElementState, Event, StartCause, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::keyboard::Key as TaoKey;
-use tao::platform::windows::{IconExtWindows, WindowExtWindows};
-use tao::window::{Fullscreen, Icon, Window, WindowBuilder};
 use ui::{UiCmd, UiSnapshot, UiState, DOCK_HEIGHT};
-use wry::{
-    MemoryUsageLevel, NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
-    WebViewBuilderExtWindows, WebViewExtWindows,
-};
+use webview::{SiteCallbacks, SiteWebView, WebEnv};
+use windows::Win32::Foundation::RECT;
 
 const TIKTOK_JS: &str = include_str!("../ui/dist/tiktok.js");
 const INSTAGRAM_JS: &str = include_str!("../ui/dist/instagram.js");
@@ -101,6 +96,8 @@ enum Ev {
     Quit,
     PipAction(String),
     Helper(&'static str),
+    HostKey(&'static str),
+    ProcessFailed(&'static str, bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -122,22 +119,21 @@ struct SiteInfo {
 }
 
 struct App {
-    window: Window,
+    window: NativeWindow,
     hwnd: isize,
-    ctx: WebContext,
+    web_env: WebEnv,
     profile: String,
     profiles: Vec<String>,
     profile_dir: PathBuf,
     gui: egui_gdi::EguiGdi,
     ui_state: UiState,
-    sites: HashMap<&'static str, WebView>,
+    sites: HashMap<&'static str, SiteWebView>,
     info: HashMap<&'static str, SiteInfo>,
     page: &'static str,
     split_view: bool,
     always_on_top: bool,
     speed: f32,
-    proxy: EventLoopProxy<Ev>,
-    browser_args: String,
+    proxy: EventProxy<Ev>,
     minimized: bool,
     in_tray: bool,
     blurred: bool,
@@ -155,6 +151,7 @@ struct App {
     dl_dirty: bool,
     blocked: Arc<AtomicU64>,
     block_on: Arc<AtomicBool>,
+    ram_saver: Arc<AtomicBool>,
     dms_only_ig: Arc<AtomicBool>,
     element_fullscreen: bool,
     limit_shown: bool,
@@ -172,24 +169,35 @@ struct App {
     update: Option<update::Release>,
     auto_update: Arc<AtomicBool>,
     pip_tab: Option<&'static str>,
-    mods: (bool, bool, bool),
+    last_crash_reload: HashMap<&'static str, (Instant, u8)>,
     last_clip_seq: u32,
+    closing: bool,
     _instance_guard: Option<isize>,
 }
 
-fn logical_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
-    Rect { position: LogicalPosition::new(x, y).into(), size: LogicalSize::new(w.max(0.0), h.max(0.0)).into() }
-}
-
-fn browser_args(low_memory: bool, disable_gpu: bool, proxy: &str) -> String {
-    let mut a = String::from(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackForwardCache,MediaRouter,GlobalMediaControlsCastStartStop,CastMediaRouteProvider \
+fn browser_args(low_memory: bool, ram_saver: bool, disable_gpu: bool, proxy: &str) -> String {
+    let mut features = String::from(
+        "msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackForwardCache,MediaRouter,GlobalMediaControlsCastStartStop,CastMediaRouteProvider",
+    );
+    if ram_saver {
+        features.push_str(",PreloadMediaEngagementData,Prerender2,SpeculationRulesPrefetchFuture");
+    }
+    let mut a = format!(
+        "--disable-features={features} \
          --autoplay-policy=no-user-gesture-required \
          --disable-background-timer-throttling \
-         --disable-backgrounding-occluded-windows",
+         --disable-backgrounding-occluded-windows"
     );
-    if low_memory {
+    if low_memory || ram_saver {
         a.push_str(" --enable-low-end-device-mode");
+    }
+    if ram_saver {
+        a.push_str(
+            " --renderer-process-limit=1 \
+             --js-flags=--max-old-space-size=256 \
+             --disk-cache-size=33554432 \
+             --media-cache-size=33554432",
+        );
     }
     if disable_gpu {
         a.push_str(" --disable-gpu");
@@ -288,27 +296,36 @@ impl App {
         if pref == "following" { p.following } else { p.home }.to_string()
     }
 
-    fn site_rect(&self, id: &str) -> Rect {
-        let scale = self.window.scale_factor();
-        let size = self.window.inner_size().to_logical::<f64>(scale);
+    fn site_rect(&self, id: &str) -> RECT {
+        let (pw, ph) = self.window.inner_size();
+        let w = pw as i32;
+        let h = ph as i32;
         if self.element_fullscreen {
-            return logical_rect(0.0, 0.0, size.width, size.height);
+            return RECT { left: 0, top: 0, right: w, bottom: h };
         }
-        let h = (size.height - DOCK_HEIGHT).max(0.0);
+        let dock_px = (DOCK_HEIGHT * self.window.scale_factor()).round() as i32;
+        let top_h = (h - dock_px).max(0);
         if self.split_view {
-            let half = (size.width * 0.5).floor();
+            let half = w / 2;
             if id == "instagram" {
-                logical_rect(half, 0.0, size.width - half, h)
+                RECT { left: half, top: 0, right: w, bottom: top_h }
             } else {
-                logical_rect(0.0, 0.0, half, h)
+                RECT { left: 0, top: 0, right: half, bottom: top_h }
             }
         } else {
-            logical_rect(0.0, 0.0, size.width, h)
+            RECT { left: 0, top: 0, right: w, bottom: top_h }
         }
     }
 
     fn create_site(&mut self, p: &'static Platform, url: String) {
         let id = p.id;
+        let env = match self.web_env.get_or_init() {
+            Ok(e) => e,
+            Err(e) => {
+                self.toast(&format!("Couldn't start WebView2: {e}"));
+                return;
+            }
+        };
         let px = self.proxy.clone();
         let defaults = serde_json::to_string(&self.settings.data.filters).unwrap_or_else(|_| "{}".into());
         let custom_css = std::fs::read_to_string(store::config_dir().join("custom.css")).unwrap_or_default();
@@ -317,69 +334,104 @@ impl App {
         } else {
             format!("window.__RD_CUSTOM_CSS = {};\n", json!(custom_css))
         };
+        let ram_js = if self.settings.data.ram_saver { "window.__RD_RAM_SAVER = true;\n" } else { "" };
         let site_js = if id == "tiktok" { TIKTOK_JS } else { INSTAGRAM_JS };
-        let init = format!("window.__RD_DEFAULT_FILTERS = {defaults};\n{custom_js}{site_js}");
+        let init = format!("window.__RD_DEFAULT_FILTERS = {defaults};\n{ram_js}{custom_js}{site_js}");
         let dl_dir = self.dl_dir.clone();
         let dms_only_ig = self.dms_only_ig.clone();
 
-        let (p1, p2, p3, p4, p5) = (px.clone(), px.clone(), px.clone(), px.clone(), px.clone());
+        let (p1, p2, p3, p4, p5, p6, p7) = (
+            px.clone(),
+            px.clone(),
+            px.clone(),
+            px.clone(),
+            px.clone(),
+            px.clone(),
+            px.clone(),
+        );
         let bounds = self.site_rect(id);
-        let builder = WebViewBuilder::new_with_web_context(&mut self.ctx)
-            .with_additional_browser_args(self.browser_args.clone())
-            .with_url(url)
-            .with_bounds(bounds)
-            .with_visible(false)
-            .with_background_color((0, 0, 0, 255))
-            .with_autoplay(true)
-            .with_initialization_script_for_main_only(init, true)
-            .with_devtools(cfg!(debug_assertions))
-            .with_ipc_handler(move |req| {
-                let _ = p1.send_event(Ev::SiteIpc(id, req.into_body()));
-            })
-            .with_navigation_handler(move |url| {
-                if !platforms::is_web(&url) || platforms::is_auth(&url) {
+        let callbacks = SiteCallbacks {
+            on_ipc: Box::new(move |body| {
+                let _ = p1.send_event(Ev::SiteIpc(id, body));
+            }),
+            allow_ipc_source: Box::new(move |src| platforms::is_web(src) && p.owns(src)),
+            on_nav_start: Box::new(move |url| {
+                if !platforms::is_web(url) || platforms::is_auth(url) {
                     return true;
                 }
-                if p.owns(&url) {
-                    if id == "instagram" && dms_only_ig.load(Ordering::Relaxed) && !platforms::is_instagram_dms_allowed(&url) {
+                if p.owns(url) {
+                    if id == "instagram" && dms_only_ig.load(Ordering::Relaxed) && !platforms::is_instagram_dms_allowed(url) {
                         let _ = p2.send_event(Ev::RedirectInPlace("instagram", platforms::INSTAGRAM_DMS.to_string()));
                         return false;
                     }
                     return true;
                 }
-                let _ = match platforms::platform_for(&url) {
-                    Some(other) => p2.send_event(Ev::Navigate(other.id, url)),
-                    None => p2.send_event(Ev::External(url)),
+                let _ = match platforms::platform_for(url) {
+                    Some(other) => p2.send_event(Ev::Navigate(other.id, url.to_string())),
+                    None => p2.send_event(Ev::External(url.to_string())),
                 };
                 false
-            })
-            .with_new_window_req_handler(move |url, _features| {
-                if platforms::is_auth(&url) {
-                    return NewWindowResponse::Allow;
+            }),
+            on_page_load: Box::new(move |started, url| {
+                let _ = p5.send_event(Ev::PageLoad(id, started, url));
+            }),
+            on_new_window: Box::new(move |url| {
+                if platforms::is_auth(url) {
+                    return true;
                 }
-                let _ = match platforms::platform_for(&url) {
-                    Some(other) => p3.send_event(Ev::Navigate(other.id, url)),
-                    None if platforms::is_web(&url) => p3.send_event(Ev::External(url)),
+                let _ = match platforms::platform_for(url) {
+                    Some(other) => p3.send_event(Ev::Navigate(other.id, url.to_string())),
+                    None if platforms::is_web(url) => p3.send_event(Ev::External(url.to_string())),
                     None => Ok(()),
                 };
-                NewWindowResponse::Deny
-            })
-            .with_document_title_changed_handler(move |t| {
+                false
+            }),
+            on_title: Box::new(move |t| {
                 let _ = p4.send_event(Ev::Title(id, t));
-            })
-            .with_on_page_load_handler(move |ev, url| {
-                let _ = p5.send_event(Ev::PageLoad(id, matches!(ev, PageLoadEvent::Started), url));
-            })
-            .with_download_started_handler(move |_url, path| {
-                if let Some(name) = path.file_name().map(|n| n.to_owned()) {
-                    let dir = dl_dir.lock().unwrap().clone();
-                    let _ = std::fs::create_dir_all(&dir);
-                    *path = dir.join(name);
+            }),
+            on_accelerator: Box::new(move |vk| {
+                // Handle app-shell & navigation shortcuts natively even when a page is loading or offline.
+                let (ctrl, alt, shift) = unsafe {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+                    (
+                        (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0,
+                        (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0,
+                        (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0,
+                    )
+                };
+                let act: Option<&'static str> = match vk {
+                    0x7A if !ctrl && !alt => Some("fullscreen"),
+                    0x74 if !ctrl && !alt => Some("reload"),
+                    0x25 if alt && !ctrl => Some("back"),
+                    0x27 if alt && !ctrl => Some("forward"),
+                    _ if ctrl && !alt => match (shift, vk) {
+                        (false, 0x31) => Some("tiktok"),
+                        (false, 0x32) => Some("instagram"),
+                        (false, 0x33) => Some("downloads"),
+                        (false, 0xBC) => Some("settings"),
+                        (false, 0x4C) => Some("address"),
+                        (false, 0x52) => Some("reload"),
+                        (true, 0x44) => Some("download_clipboard"),
+                        (true, 0x54) => Some("topmost"),
+                        (true, 0x56) => Some("splitview"),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(k) = act {
+                    let _ = p6.send_event(Ev::HostKey(k));
+                    true
+                } else {
+                    false
                 }
-                true
-            });
+            }),
+            on_process_failed: Box::new(move |browser_exited| {
+                let _ = p7.send_event(Ev::ProcessFailed(id, browser_exited));
+            }),
+            download_dir: dl_dir,
+        };
 
-        let wv = match builder.build_as_child(&self.window) {
+        let wv = match SiteWebView::new(env, self.window.hwnd_raw(), bounds, &url, &init, callbacks) {
             Ok(wv) => wv,
             Err(e) => {
                 self.toast(&format!("Couldn't open {}: {e}", p.name));
@@ -391,7 +443,13 @@ impl App {
         if unsafe { core.BrowserProcessId(&mut browser_pid) }.is_ok() {
             win::brand_browser_windows(browser_pid);
         }
-        let _ = win::install_blocker(&core, wv.environment(), self.block_on.clone(), self.blocked.clone());
+        let _ = win::install_blocker(
+            &core,
+            wv.environment(),
+            self.block_on.clone(),
+            self.ram_saver.clone(),
+            self.blocked.clone(),
+        );
         let pf = px.clone();
         let _ = win::on_fullscreen_element(&core, move |on| {
             let _ = pf.send_event(Ev::ElementFullscreen(id, on));
@@ -406,9 +464,9 @@ impl App {
             let r = self.site_rect(id);
             if let Some(wv) = self.sites.get(id) {
                 if visible {
-                    let _ = wv.set_bounds(r);
+                    wv.set_bounds(r);
                 }
-                let _ = wv.set_visible(visible);
+                wv.set_visible(visible);
             }
         }
         self.gui.dirty = true;
@@ -417,7 +475,7 @@ impl App {
     fn show_page(&mut self, next: &'static str) {
         if self.element_fullscreen && next != self.page {
             self.element_fullscreen = false;
-            self.window.set_fullscreen(None);
+            self.window.set_fullscreen(false);
         }
         let prev = self.page;
         let was_split = self.split_view;
@@ -431,7 +489,7 @@ impl App {
         if let Some(p) = platforms::get(next) {
             if let Some(wv) = self.sites.get(next) {
                 win::resume(&wv.webview());
-                let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
+                wv.set_memory_usage_level(false);
             } else {
                 let url = self.start_url(p);
                 self.create_site(p, url);
@@ -457,7 +515,7 @@ impl App {
         self.layout();
         if !self.limit_shown {
             if let Some(wv) = self.sites.get(next) {
-                let _ = wv.focus();
+                wv.focus();
             } else {
                 self.window.set_focus();
             }
@@ -481,7 +539,7 @@ impl App {
             self.hidden_since.remove(p.id);
             if let Some(wv) = self.sites.get(p.id) {
                 win::resume(&wv.webview());
-                let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
+                wv.set_memory_usage_level(false);
             } else {
                 let url = self.start_url(p);
                 self.create_site(p, url);
@@ -508,7 +566,7 @@ impl App {
         }
         if let Some(wv) = self.sites.get(id) {
             win::resume(&wv.webview());
-            let _ = wv.load_url(url);
+            wv.load_url(url);
         }
     }
 
@@ -545,7 +603,7 @@ impl App {
         if let Some((scope, why)) = self.check_limit_for_view(self.page, self.split_view) {
             if !self.limit_shown {
                 for wv in self.sites.values() {
-                    let _ = wv.evaluate_script(PAUSE_JS);
+                    wv.evaluate_script(PAUSE_JS);
                 }
             }
             self.limit_shown = true;
@@ -571,10 +629,10 @@ impl App {
         let Some(wv) = self.sites.get(id) else { return };
         let pause = self.settings.data.pause_on_switch;
         if pause {
-            let _ = wv.evaluate_script(PAUSE_JS);
+            wv.evaluate_script(PAUSE_JS);
         }
         if pause && self.settings.data.sleep_hidden {
-            let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
+            wv.set_memory_usage_level(true);
             let px = self.proxy.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(1500));
@@ -585,9 +643,7 @@ impl App {
 
     fn navigate(&mut self, id: &'static str, url: &str) {
         match self.sites.get(id) {
-            Some(wv) => {
-                let _ = wv.load_url(url);
-            }
+            Some(wv) => wv.load_url(url),
             None => self.create_site(platforms::get(id).unwrap(), url.to_string()),
         }
         if !self.split_view {
@@ -597,11 +653,11 @@ impl App {
             self.layout();
         }
         if let Some(wv) = self.sites.get(id) {
-            let _ = wv.focus();
+            wv.focus();
         }
     }
 
-    fn active(&self) -> Option<(&'static str, &WebView)> {
+    fn active(&self) -> Option<(&'static str, &SiteWebView)> {
         let id = self.page;
         self.sites.get(id).map(|wv| (id, wv))
     }
@@ -693,14 +749,14 @@ impl App {
 
     // ---- downloads & cookies -------------------------------------------------
 
-    fn any_webview(&self, preferred: Option<&str>) -> Option<&WebView> {
+    fn any_webview(&self, preferred: Option<&str>) -> Option<&SiteWebView> {
         preferred.and_then(|id| self.sites.get(id)).or_else(|| self.sites.values().next())
     }
 
     fn cookies_for(&self, platform: Option<&str>) -> Option<String> {
         let p = platforms::get(platform?)?;
         let wv = self.any_webview(Some(p.id))?;
-        let cookies = wv.cookies_for_url(p.cookie_url).ok()?;
+        let cookies = wv.cookies_for_url(p.cookie_url);
         downloads::cookies_txt(&cookies)
     }
 
@@ -742,7 +798,7 @@ impl App {
             return;
         };
         let px = self.proxy.clone();
-        let _ = wv.evaluate_script_with_callback(MEDIA_URL_JS, move |res| {
+        wv.evaluate_script_with_callback(MEDIA_URL_JS, move |res| {
             let url = serde_json::from_str::<Option<String>>(&res).ok().flatten();
             let _ = px.send_event(Ev::MediaUrl(id, url));
         });
@@ -789,8 +845,8 @@ impl App {
                 (
                     info.map(|i| i.url.clone()).unwrap_or_default(),
                     info.is_some_and(|i| i.loading),
-                    wv.can_go_back().unwrap_or(false),
-                    wv.can_go_forward().unwrap_or(false),
+                    wv.can_go_back(),
+                    wv.can_go_forward(),
                     info.map(|i| i.bar.clone()).filter(|b| !b.is_empty()),
                 )
             }
@@ -826,8 +882,7 @@ impl App {
 
         let mut cmds = Vec::new();
         let ui_state = &mut self.ui_state;
-        let scale = self.window.scale_factor();
-        let win_h = self.window.inner_size().to_logical::<f64>(scale).height as f32;
+        let win_h = self.window.inner_size_logical().1 as f32;
         let site_covers = (is_platform(self.page) || self.split_view) && !self.limit_shown;
         let min_y = if site_covers { (win_h - DOCK_HEIGHT as f32 - 2.0).max(0.0) } else { 0.0 };
         if let Some(cursor) = self.gui.run_and_paint(self.hwnd, min_y, |ctx| {
@@ -842,6 +897,8 @@ impl App {
 
     fn apply_runtime_settings(&mut self, prev_filters: Option<&store::FilterSettings>) {
         self.block_on.store(self.settings.data.block_trackers, Ordering::Relaxed);
+        let ram_saver = self.settings.data.ram_saver;
+        let was_ram_saver = self.ram_saver.swap(ram_saver, Ordering::Relaxed);
         self.auto_update.store(self.settings.data.check_updates, Ordering::Relaxed);
         let dms_only = self.settings.data.filters.dms_only_instagram;
         let was_dms_only = self.dms_only_ig.swap(dms_only, Ordering::Relaxed);
@@ -866,7 +923,13 @@ impl App {
         {
             let js = format!("window.__rdSetFilters && window.__rdSetFilters({f_json})");
             for wv in self.sites.values() {
-                let _ = wv.evaluate_script(&js);
+                wv.evaluate_script(&js);
+            }
+        }
+        if prev_filters.is_none() || ram_saver != was_ram_saver {
+            let js = format!("window.__rdSetRamSaver && window.__rdSetRamSaver({ram_saver})");
+            for wv in self.sites.values() {
+                wv.evaluate_script(&js);
             }
         }
         if dms_only && !was_dms_only
@@ -885,7 +948,7 @@ impl App {
             "(()=>{{let s=document.getElementById('rd-custom-css');const c={};if(!c.trim()){{if(s)s.remove();return}}if(!s){{s=document.createElement('style');s.id='rd-custom-css';(document.head||document.documentElement).appendChild(s)}}s.textContent=c}})()",
             json!(css)
         );
-        let _ = wv.evaluate_script(&js);
+        wv.evaluate_script(&js);
     }
 
     fn run_cmd(&mut self, cmd: UiCmd) {
@@ -901,7 +964,7 @@ impl App {
                 self.speed = if self.speed < 1.25 { 1.5 } else if self.speed < 1.75 { 2.0 } else { 1.0 };
                 let js = format!("window.__rdSetSpeed && window.__rdSetSpeed({})", self.speed);
                 for wv in self.sites.values() {
-                    let _ = wv.evaluate_script(&js);
+                    wv.evaluate_script(&js);
                 }
                 self.toast(&format!("Playback speed: {}x", self.speed));
             }
@@ -1050,19 +1113,15 @@ impl App {
                         let url = self.start_url(p);
                         self.create_site(p, url);
                     }
-                    if let Some(wv) = self.any_webview(Some(p.id))
-                        && let Ok(cookies) = wv.cookies_for_url(p.cookie_url)
-                    {
-                        for c in &cookies {
-                            let _ = wv.delete_cookie(c);
-                        }
+                    if let Some(wv) = self.any_webview(Some(p.id)) {
+                        wv.delete_cookies_for_url(p.cookie_url);
                     }
                     if spawned_temp && self.page != p.id && !self.split_view {
                         self.sites.remove(p.id);
                         self.info.remove(p.id);
                     } else if let Some(wv) = self.sites.get(p.id) {
                         let url = self.start_url(p);
-                        let _ = wv.load_url(&url);
+                        wv.load_url(&url);
                     }
                     self.toast("Signed out");
                 }
@@ -1096,7 +1155,7 @@ impl App {
             }
             UiCmd::LimitClose => {
                 for wv in self.sites.values() {
-                    let _ = wv.evaluate_script(PAUSE_JS);
+                    wv.evaluate_script(PAUSE_JS);
                 }
                 self.show_page("downloads");
             }
@@ -1247,7 +1306,7 @@ impl App {
             Ev::External(url) => win::open_external(&url),
             Ev::ElementFullscreen(id, on) if self.page == id || self.split_view => {
                 self.element_fullscreen = on;
-                self.window.set_fullscreen(if on { Some(Fullscreen::Borderless(None)) } else { None });
+                self.window.set_fullscreen(on);
                 self.layout();
             }
             Ev::ElementFullscreen(_, _) => {}
@@ -1361,6 +1420,33 @@ impl App {
                 }
                 None => self.toast("No post found on screen. Open a post, or paste its link in Downloads."),
             },
+            Ev::HostKey(k) => self.key(k),
+            Ev::ProcessFailed(id, browser_exited) => {
+                let now = Instant::now();
+                let entry = self.last_crash_reload.entry(id).or_insert((now - Duration::from_secs(60), 0));
+                if now.duration_since(entry.0) > Duration::from_secs(30) {
+                    *entry = (now, 1);
+                } else {
+                    entry.1 = entry.1.saturating_add(1);
+                    if entry.1 > 2 {
+                        self.toast("Tab stopped responding — click Reload to retry");
+                        return;
+                    }
+                }
+                if browser_exited {
+                    self.sites.clear();
+                    self.web_env.reset();
+                    if let Some(p) = platforms::get(self.page) {
+                        let url = self.info.get(p.id).map(|i| i.url.clone()).filter(|u| platforms::is_web(u)).unwrap_or_else(|| self.start_url(p));
+                        self.create_site(p, url);
+                        self.layout();
+                    }
+                    self.toast("Browser engine restarted");
+                } else if let Some(wv) = self.sites.get(id) {
+                    wv.reload();
+                    self.toast("Tab reloaded after high memory usage");
+                }
+            }
             Ev::Suspend(id) => {
                 if self.page != id
                     && self.pip_tab != Some(id)
@@ -1412,35 +1498,35 @@ impl App {
             }
             "framegrab" => {
                 if let Some((_, wv)) = self.active() {
-                    let _ = wv.evaluate_script("window.__rdGrabFrame && window.__rdGrabFrame()");
+                    wv.evaluate_script("window.__rdGrabFrame && window.__rdGrabFrame()");
                 }
             }
             "cleanview" => {
                 if let Some((_, wv)) = self.active() {
-                    let _ = wv.evaluate_script("window.__rdToggleClean && window.__rdToggleClean()");
+                    wv.evaluate_script("window.__rdToggleClean && window.__rdToggleClean()");
                 }
             }
             "reload" | "back" | "forward" => self.nav(k),
             "fullscreen" => {
-                let fs = self.window.fullscreen().is_some();
+                let fs = self.window.is_fullscreen();
                 if fs {
                     if self.element_fullscreen {
                         self.element_fullscreen = false;
                         if let Some((_, wv)) = self.active() {
-                            let _ = wv.evaluate_script("document.fullscreenElement && document.exitFullscreen()");
+                            wv.evaluate_script("document.fullscreenElement && document.exitFullscreen()");
                         }
                     }
-                    self.window.set_fullscreen(None);
+                    self.window.set_fullscreen(false);
                     self.layout();
                 } else {
-                    self.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                    self.window.set_fullscreen(true);
                 }
             }
             _ => {}
         }
     }
 
-    fn handle_shortcut(&mut self, key: &TaoKey<'_>) -> bool {
+    fn handle_shortcut(&mut self, vk: u16) -> bool {
         let (ctrl, alt, shift) = unsafe {
             use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
             (
@@ -1449,28 +1535,27 @@ impl App {
                 (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0,
             )
         };
-        self.mods = (ctrl, alt, shift);
         let typing_in_ui = self.gui.ctx.wants_keyboard_input();
-        let act: Option<&str> = match key {
-            TaoKey::F11 if !ctrl && !alt => Some("fullscreen"),
-            TaoKey::F5 if !ctrl && !alt => Some("reload"),
-            TaoKey::ArrowLeft if alt && !ctrl => Some("back"),
-            TaoKey::ArrowRight if alt && !ctrl => Some("forward"),
-            TaoKey::Character(s) if ctrl && !alt => match (shift, s.to_ascii_lowercase().as_str()) {
-                (false, "1") => Some("tiktok"),
-                (false, "2") => Some("instagram"),
-                (false, "3") => Some("downloads"),
-                (false, ",") => Some("settings"),
-                (false, "l" | "\u{0c}") => Some("address"),
-                (false, "d" | "\u{04}") if !typing_in_ui => Some("download"),
-                (true, "d" | "\u{04}") if !typing_in_ui => Some("download_clipboard"),
-                (false, "r" | "\u{12}") if !typing_in_ui => Some("reload"),
-                (true, "p" | "\u{10}") if !typing_in_ui => Some("pip"),
-                (true, "t" | "\u{14}") if !typing_in_ui => Some("topmost"),
-                (true, "v" | "\u{16}") if !typing_in_ui => Some("splitview"),
-                (true, "c" | "\u{03}") if !typing_in_ui => Some("cleanlink"),
-                (true, "s" | "\u{13}") if !typing_in_ui => Some("framegrab"),
-                (true, "h" | "\u{08}") if !typing_in_ui => Some("cleanview"),
+        let act: Option<&str> = match vk {
+            0x7A if !ctrl && !alt => Some("fullscreen"), // VK_F11
+            0x74 if !ctrl && !alt => Some("reload"),     // VK_F5
+            0x25 if alt && !ctrl => Some("back"),        // VK_LEFT
+            0x27 if alt && !ctrl => Some("forward"),     // VK_RIGHT
+            _ if ctrl && !alt => match (shift, vk) {
+                (false, 0x31) => Some("tiktok"),                            // '1'
+                (false, 0x32) => Some("instagram"),                         // '2'
+                (false, 0x33) => Some("downloads"),                         // '3'
+                (false, 0xBC) => Some("settings"),                          // ','
+                (false, 0x4C) => Some("address"),                           // 'L'
+                (false, 0x44) if !typing_in_ui => Some("download"),         // 'D'
+                (true, 0x44) if !typing_in_ui => Some("download_clipboard"),// Shift+'D'
+                (false, 0x52) if !typing_in_ui => Some("reload"),           // 'R'
+                (true, 0x50) if !typing_in_ui => Some("pip"),               // Shift+'P'
+                (true, 0x54) if !typing_in_ui => Some("topmost"),           // Shift+'T'
+                (true, 0x56) if !typing_in_ui => Some("splitview"),         // Shift+'V'
+                (true, 0x43) if !typing_in_ui => Some("cleanlink"),         // Shift+'C'
+                (true, 0x53) if !typing_in_ui => Some("framegrab"),         // Shift+'S'
+                (true, 0x48) if !typing_in_ui => Some("cleanview"),         // Shift+'H'
                 _ => None,
             },
             _ => None,
@@ -1485,15 +1570,15 @@ impl App {
 
     fn nav(&mut self, action: &str) {
         let Some((id, wv)) = self.active() else { return };
-        let _ = match action {
+        match action {
             "back" => wv.go_back(),
             "forward" => wv.go_forward(),
             "reload" => wv.reload(),
             "stop" => wv.evaluate_script("window.stop()"),
             "home" => wv.load_url(platforms::get(id).unwrap().home),
             "following" => wv.load_url(platforms::get(id).unwrap().following),
-            _ => Ok(()),
-        };
+            _ => {}
+        }
     }
 
     // ---- screen time, quiet hours, clipboard watcher -------------------------
@@ -1614,20 +1699,29 @@ impl App {
             self.blurred = true;
             if self.settings.data.pause_on_blur {
                 for wv in self.sites.values() {
-                    let _ = wv.evaluate_script(PAUSE_JS);
+                    wv.evaluate_script(PAUSE_JS);
                 }
             }
             if self.settings.data.mute_on_blur {
                 for wv in self.sites.values() {
-                    let _ = wv.evaluate_script(MUTE_JS);
+                    wv.evaluate_script(MUTE_JS);
                 }
             }
         } else {
             let was_blurred = self.blurred;
             self.blurred = false;
-            if was_blurred && self.settings.data.mute_on_blur {
-                for wv in self.sites.values() {
-                    let _ = wv.evaluate_script(UNMUTE_JS);
+            if was_blurred {
+                if self.settings.data.mute_on_blur {
+                    for wv in self.sites.values() {
+                        wv.evaluate_script(UNMUTE_JS);
+                    }
+                }
+                // Restore keyboard focus directly into the active site after Alt-Tabbing back.
+                if !self.limit_shown
+                    && !self.gui.ctx.wants_keyboard_input()
+                    && let Some((_, wv)) = self.active()
+                {
+                    wv.focus();
                 }
             }
         }
@@ -1644,30 +1738,23 @@ impl App {
             win::set_tray_icon(self.hwnd, true);
         }
         for (&id, wv) in &self.sites {
-            let level = if min && self.pip_tab != Some(id) {
-                MemoryUsageLevel::Low
-            } else {
-                MemoryUsageLevel::Normal
-            };
-            let _ = wv.set_memory_usage_level(level);
+            wv.set_memory_usage_level(min && self.pip_tab != Some(id));
         }
     }
 
     fn remember_window(&mut self) {
-        if self.window.fullscreen().is_some() || self.window.is_minimized() || self.in_tray {
+        if self.window.is_fullscreen() || self.window.is_minimized() || self.in_tray {
             return;
         }
-        let scale = self.window.scale_factor();
         let maximized = self.window.is_maximized();
         if !maximized {
-            let size = self.window.inner_size().to_logical::<f64>(scale);
-            if let Ok(pos) = self.window.outer_position() {
-                let pos = pos.to_logical::<f64>(scale);
+            let (width, height) = self.window.inner_size_logical();
+            if let Some((x, y)) = self.window.outer_position_logical() {
                 self.settings.data.window = Some(WindowState {
-                    x: Some(pos.x),
-                    y: Some(pos.y),
-                    width: Some(size.width),
-                    height: Some(size.height),
+                    x: Some(x),
+                    y: Some(y),
+                    width: Some(width),
+                    height: Some(height),
                     maximized: false,
                 });
             }
@@ -1716,9 +1803,7 @@ fn main() {
         }
     };
 
-    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
-    let proxy = event_loop.create_proxy();
-
+    native_window::init_process();
     let cfg = store::profile_config_dir(&profile);
     let settings = TypedJsonFile::<Settings>::load(cfg.join("settings.json"));
     let usage = TypedJsonFile::<UsageData>::load(cfg.join("usage.json"));
@@ -1730,39 +1815,55 @@ fn main() {
         win::load_pip_prefs(pip);
     }
 
-    let mut wb = WindowBuilder::new()
-        .with_title("RotMaxxing")
-        .with_min_inner_size(LogicalSize::new(720.0, 500.0))
-        .with_inner_size(LogicalSize::new(1280.0, 820.0))
-        .with_window_icon(Icon::from_resource(1, None).ok());
+    let mut init = WindowInit {
+        title: "RotMaxxing",
+        x: None,
+        y: None,
+        width: 1280.0,
+        height: 820.0,
+        maximized: false,
+    };
     if let Some(w) = &settings.data.window {
         if let (Some(width), Some(height)) = (w.width, w.height) {
             let width = width.clamp(720.0, 7680.0);
             let height = height.clamp(500.0, 4320.0);
-            wb = wb.with_inner_size(LogicalSize::new(width, height));
+            init.width = width;
+            init.height = height;
+            let sys_scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem().max(96) as f64 / 96.0 };
             if let (Some(x), Some(y)) = (w.x, w.y)
-                && win::rect_on_any_monitor(x as i32, y as i32, width as i32, height as i32)
+                && win::rect_on_any_monitor(
+                    (x * sys_scale).round() as i32,
+                    (y * sys_scale).round() as i32,
+                    (width * sys_scale).round() as i32,
+                    (height * sys_scale).round() as i32,
+                )
             {
-                wb = wb.with_position(LogicalPosition::new(x, y));
+                init.x = Some(x);
+                init.y = Some(y);
             }
         }
-        wb = wb.with_maximized(w.maximized);
+        init.maximized = w.maximized;
     }
-    let window = wb.build(&event_loop).expect("window");
+    let (window, proxy) = NativeWindow::create::<Ev>(init);
     let hwnd = window.hwnd();
     win::set_window_app_id(windows::Win32::Foundation::HWND(hwnd as _));
     win::set_dark_titlebar(hwnd);
 
-    let phys = window.inner_size();
-    let gui = egui_gdi::EguiGdi::new(window.scale_factor(), phys.width, phys.height);
+    let (pw, ph) = window.inner_size();
+    let gui = egui_gdi::EguiGdi::new(window.scale_factor(), pw, ph);
 
-    let args = browser_args(settings.data.low_memory, settings.data.disable_gpu, &settings.data.proxy_server);
+    let args = browser_args(
+        settings.data.low_memory,
+        settings.data.ram_saver,
+        settings.data.disable_gpu,
+        &settings.data.proxy_server,
+    );
     let profile_dir = if profile == "default" {
         store::data_dir().join("WebView2")
     } else {
         store::data_dir().join(format!("WebView2-{profile}"))
     };
-    let ctx = WebContext::new(Some(profile_dir.clone()));
+    let web_env = WebEnv::new(profile_dir.clone(), args);
 
     let dl_dir = match settings.data.download_dir.as_str() {
         d if !d.is_empty() => PathBuf::from(d),
@@ -1784,16 +1885,19 @@ fn main() {
 
     let profiles = store::list_profiles(&profile);
     let block_on = Arc::new(AtomicBool::new(settings.data.block_trackers));
+    let ram_saver = Arc::new(AtomicBool::new(settings.data.ram_saver));
     let dms_only_ig = Arc::new(AtomicBool::new(settings.data.filters.dms_only_instagram));
     let auto_update = Arc::new(AtomicBool::new(settings.data.check_updates));
     let prev_clip_watcher = settings.data.clipboard_watcher;
 
+    let loop_win = window.clone();
     let mut app = App {
         hwnd,
         block_on,
+        ram_saver,
         dms_only_ig,
         window,
-        ctx,
+        web_env,
         profile,
         profiles,
         profile_dir,
@@ -1806,7 +1910,6 @@ fn main() {
         always_on_top: false,
         speed: 1.0,
         proxy,
-        browser_args: args,
         minimized: false,
         in_tray: false,
         blurred: false,
@@ -1839,8 +1942,9 @@ fn main() {
         update: None,
         auto_update,
         pip_tab: None,
-        mods: (false, false, false),
+        last_crash_reload: HashMap::new(),
         last_clip_seq: win::clipboard_seq(),
+        closing: false,
         _instance_guard: instance_guard,
     };
 
@@ -1865,73 +1969,64 @@ fn main() {
         });
     }
 
-    event_loop.run(move |event, _, control_flow| {
+    loop_win.run_loop(move |event| {
         match event {
-            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+            WinEvent::CloseRequested | WinEvent::User(Ev::Quit) => {
+                if !app.closing {
+                    app.closing = true;
+                    app.save_all();
+                    app.sites.clear();
+                    app.window.request_close();
+                }
+                return None;
+            }
+            WinEvent::Resized(w, h) => {
+                app.gui.set_size(w, h, app.window.scale_factor());
+                app.layout();
+                app.remember_window();
+                app.on_minimize_change();
+            }
+            WinEvent::ScaleFactorChanged { scale, width, height } => {
+                app.gui.set_size(width, height, scale);
+                app.layout();
+            }
+            WinEvent::Moved => {
+                for wv in app.sites.values() {
+                    wv.notify_parent_moved();
+                }
+                app.remember_window();
+            }
+            WinEvent::Focused(f) => {
+                app.on_focus_change(f);
+                app.gui.on_event(&WinEvent::<Ev>::Focused(f));
+            }
+            WinEvent::MouseButton { pressed: true, .. } => {
+                // Clicking the native egui dock/chrome must reclaim Win32
+                // keyboard focus from the child WebView2 window so typing
+                // in the address bar or Settings inputs works immediately.
+                app.window.set_focus();
+                app.gui.on_event(&event);
+            }
+            WinEvent::Key { vk, pressed: true, repeat: false } if app.handle_shortcut(vk) => {}
+            WinEvent::Paint => {
+                app.paint();
+            }
+            WinEvent::Wake => {
                 if Instant::now() >= app.next_tick {
                     app.tick();
                 }
             }
-            Event::WindowEvent { event, .. } => match event {
-                WindowEvent::CloseRequested => {
-                    app.save_all();
-                    app.sites.clear();
-                    *control_flow = ControlFlow::Exit;
-                    return;
-                }
-                WindowEvent::Resized(sz) => {
-                    app.gui.set_size(sz.width, sz.height, app.window.scale_factor());
-                    app.layout();
-                    app.remember_window();
-                    app.on_minimize_change();
-                }
-                WindowEvent::ScaleFactorChanged { scale_factor, new_inner_size } => {
-                    app.gui.set_size(new_inner_size.width, new_inner_size.height, scale_factor);
-                    app.layout();
-                }
-                WindowEvent::Moved(_) => app.remember_window(),
-                WindowEvent::Focused(f) => {
-                    app.on_focus_change(f);
-                    app.gui.on_event(&WindowEvent::Focused(f));
-                }
-                WindowEvent::ModifiersChanged(m) => {
-                    app.mods = (m.control_key(), m.alt_key(), m.shift_key());
-                    app.gui.on_event(&WindowEvent::ModifiersChanged(m));
-                }
-                WindowEvent::MouseInput { state: ElementState::Pressed, .. } => {
-                    // Clicking the native egui dock/chrome must reclaim Win32
-                    // keyboard focus from the child WebView2 window so typing
-                    // in the address bar or Settings inputs works immediately.
-                    app.window.set_focus();
-                    app.gui.on_event(&event);
-                }
-                WindowEvent::KeyboardInput { ref event, .. }
-                    if event.state == ElementState::Pressed && app.handle_shortcut(&event.logical_key) => {}
-                other => {
-                    app.gui.on_event(&other);
-                }
-            },
-            Event::UserEvent(Ev::Quit) => {
-                app.save_all();
-                app.sites.clear();
-                *control_flow = ControlFlow::Exit;
-                return;
+            WinEvent::User(ev) => app.handle(ev),
+            other => {
+                app.gui.on_event(&other);
             }
-            Event::UserEvent(ev) => app.handle(ev),
-            Event::RedrawRequested(_) => {
-                app.paint();
-            }
-            Event::MainEventsCleared => {
-                app.flush_downloads();
-                if app.gui.dirty || app.gui.repaint_at.is_some_and(|t| Instant::now() >= t) {
-                    app.paint();
-                }
-            }
-            _ => {}
+        }
+        app.flush_downloads();
+        if app.gui.dirty || app.gui.repaint_at.is_some_and(|t| Instant::now() >= t) {
+            app.paint();
         }
         if app.gui.dirty {
-            *control_flow = ControlFlow::Poll;
-            return;
+            return Some(Instant::now());
         }
         let mut wake = app.next_tick;
         if app.dl_pending {
@@ -1940,7 +2035,7 @@ fn main() {
         if let Some(rt) = app.gui.repaint_at {
             wake = wake.min(rt);
         }
-        *control_flow = ControlFlow::WaitUntil(wake);
+        Some(wake)
     });
 }
 

@@ -1,7 +1,7 @@
 //! High-speed software rasterizer + Win32 input/clipboard bridge for `egui`
-//! on a `tao::Window`. Uses fast-paths for axis-aligned solid quads and text
-//! glyph quads (99% of UI primitives) plus partial dock-only blitting when a
-//! site WebView2 covers the upper window, achieving 120+ FPS scrolling at 1440p+.
+//! on a native Win32 window. Uses fast-paths for axis-aligned solid quads and
+//! text glyph quads (99% of UI primitives) plus partial dock-only blitting when
+//! a site WebView2 covers the upper window, achieving 120+ FPS scrolling at 1440p+.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -10,8 +10,6 @@ use egui::{
     Color32, CursorIcon, Event as EguiEvent, FullOutput, ImageData, Key, Modifiers, PointerButton,
     Pos2, RawInput, Rect, TextureId, TexturesDelta, Vec2,
 };
-use tao::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use tao::keyboard::Key as TaoKey;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::Graphics::Gdi::{
     GetDC, ReleaseDC, SetDIBitsToDevice, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -20,6 +18,8 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+use crate::native_window::{MouseBtn, NativeCursor, WinEvent};
 
 const CF_UNICODETEXT: u32 = 13;
 
@@ -90,42 +90,36 @@ impl EguiGdi {
         self.dirty = true;
     }
 
-    pub fn on_event(&mut self, ev: &WindowEvent<'_>) -> bool {
+    pub fn on_event<U>(&mut self, ev: &WinEvent<U>) -> bool {
         let mut handled = false;
         match ev {
-            WindowEvent::CursorMoved { position, .. } => {
-                self.pointer_pos = Pos2::new(position.x as f32 / self.scale, position.y as f32 / self.scale);
+            WinEvent::CursorMoved(x, y) => {
+                self.pointer_pos = Pos2::new(*x / self.scale, *y / self.scale);
                 self.raw.events.push(EguiEvent::PointerMoved(self.pointer_pos));
                 handled = true;
             }
-            WindowEvent::CursorLeft { .. } => {
+            WinEvent::CursorLeft => {
                 self.raw.events.push(EguiEvent::PointerGone);
                 handled = true;
             }
-            WindowEvent::MouseInput { state, button, .. } => {
+            WinEvent::MouseButton { btn, pressed } => {
                 self.sync_modifiers();
-                if let Some(btn) = match button {
-                    MouseButton::Left => Some(PointerButton::Primary),
-                    MouseButton::Right => Some(PointerButton::Secondary),
-                    MouseButton::Middle => Some(PointerButton::Middle),
-                    _ => None,
-                } {
-                    self.raw.events.push(EguiEvent::PointerButton {
-                        pos: self.pointer_pos,
-                        button: btn,
-                        pressed: *state == ElementState::Pressed,
-                        modifiers: self.modifiers,
-                    });
-                    handled = true;
-                }
-            }
-            WindowEvent::MouseWheel { delta, .. } => {
-                self.sync_modifiers();
-                let d = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => Vec2::new(*x * 48.0, *y * 48.0),
-                    MouseScrollDelta::PixelDelta(p) => Vec2::new(p.x as f32 / self.scale, p.y as f32 / self.scale),
-                    _ => Vec2::ZERO,
+                let pbtn = match btn {
+                    MouseBtn::Left => PointerButton::Primary,
+                    MouseBtn::Right => PointerButton::Secondary,
+                    MouseBtn::Middle => PointerButton::Middle,
                 };
+                self.raw.events.push(EguiEvent::PointerButton {
+                    pos: self.pointer_pos,
+                    button: pbtn,
+                    pressed: *pressed,
+                    modifiers: self.modifiers,
+                });
+                handled = true;
+            }
+            WinEvent::MouseWheel { dx, dy } => {
+                self.sync_modifiers();
+                let d = Vec2::new(*dx * 48.0, *dy * 48.0);
                 if d != Vec2::ZERO {
                     self.raw.events.push(EguiEvent::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
@@ -135,77 +129,50 @@ impl EguiGdi {
                     handled = true;
                 }
             }
-            WindowEvent::ModifiersChanged(m) => {
-                self.modifiers = Modifiers {
-                    alt: m.alt_key(),
-                    ctrl: m.control_key(),
-                    shift: m.shift_key(),
-                    mac_cmd: false,
-                    command: m.control_key(),
-                };
-                self.raw.modifiers = self.modifiers;
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WinEvent::Key { vk, pressed, repeat } => {
                 self.sync_modifiers();
-                let pressed = event.state == ElementState::Pressed;
-                if pressed {
-                    if self.modifiers.ctrl
-                        && !self.modifiers.alt
-                        && let TaoKey::Character(s) = &event.logical_key
-                    {
-                        match s.to_ascii_lowercase().as_str() {
-                            "c" | "\u{03}" => {
-                                self.raw.events.push(EguiEvent::Copy);
-                                self.dirty = true;
-                                return true;
-                            }
-                            "x" | "\u{18}" => {
-                                self.raw.events.push(EguiEvent::Cut);
-                                self.dirty = true;
-                                return true;
-                            }
-                            "v" | "\u{16}" => {
-                                if let Some(txt) = get_clipboard() {
-                                    self.raw.events.push(EguiEvent::Paste(txt));
-                                }
-                                self.dirty = true;
-                                return true;
-                            }
-                            _ => {}
+                if *pressed && self.modifiers.ctrl && !self.modifiers.alt {
+                    match *vk {
+                        0x43 => {
+                            self.raw.events.push(EguiEvent::Copy);
+                            self.dirty = true;
+                            return true;
                         }
-                    }
-                    if let Some(key) = map_key(&event.logical_key) {
-                        self.raw.events.push(EguiEvent::Key {
-                            key,
-                            physical_key: None,
-                            pressed: true,
-                            repeat: event.repeat,
-                            modifiers: self.modifiers,
-                        });
-                        handled = true;
-                    }
-                    // Allow normal typing (!ctrl && !alt) as well as AltGr (ctrl && alt on Windows).
-                    if !(self.modifiers.ctrl ^ self.modifiers.alt)
-                        && let Some(txt) = event.text
-                    {
-                        let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
-                        if !clean.is_empty() {
-                            self.raw.events.push(EguiEvent::Text(clean));
-                            handled = true;
+                        0x58 => {
+                            self.raw.events.push(EguiEvent::Cut);
+                            self.dirty = true;
+                            return true;
                         }
+                        0x56 => {
+                            if let Some(txt) = get_clipboard() {
+                                self.raw.events.push(EguiEvent::Paste(txt));
+                            }
+                            self.dirty = true;
+                            return true;
+                        }
+                        _ => {}
                     }
-                } else if let Some(key) = map_key(&event.logical_key) {
+                }
+                if let Some(key) = map_vk(*vk) {
                     self.raw.events.push(EguiEvent::Key {
                         key,
                         physical_key: None,
-                        pressed: false,
-                        repeat: false,
+                        pressed: *pressed,
+                        repeat: *pressed && *repeat,
                         modifiers: self.modifiers,
                     });
                     handled = true;
                 }
             }
-            WindowEvent::Focused(f) => {
+            WinEvent::Char(ch) => {
+                self.sync_modifiers();
+                // Allow normal typing (!ctrl && !alt) as well as AltGr (ctrl && alt on Windows).
+                if !(self.modifiers.ctrl ^ self.modifiers.alt) && !ch.is_control() {
+                    self.raw.events.push(EguiEvent::Text(ch.to_string()));
+                    handled = true;
+                }
+            }
+            WinEvent::Focused(f) => {
                 self.raw.focused = *f;
                 self.raw.events.push(EguiEvent::WindowFocused(*f));
                 handled = true;
@@ -231,15 +198,17 @@ impl EguiGdi {
 
     /// Runs `egui` and paints to `hwnd`. When `min_y_logical > 0.0` (e.g., a
     /// site WebView2 covers the top of the window), only rows from `min_y` down
-    /// are rasterized and blitted. Returns a new `tao::window::CursorIcon` only
+    /// are rasterized and blitted. Returns a new `NativeCursor` only
     /// when the cursor changed.
     pub fn run_and_paint(
         &mut self,
         hwnd: isize,
         min_y_logical: f32,
         run_ui: impl FnMut(&egui::Context),
-    ) -> Option<tao::window::CursorIcon> {
+    ) -> Option<NativeCursor> {
         if self.fb_w == 0 || self.fb_h == 0 {
+            self.dirty = false;
+            self.repaint_at = None;
             return None;
         }
         let mut input = self.raw.take();
@@ -854,51 +823,49 @@ fn configure_style(ctx: &egui::Context) {
     ctx.set_visuals(visuals);
 }
 
-fn map_cursor(icon: CursorIcon) -> tao::window::CursorIcon {
+fn map_cursor(icon: CursorIcon) -> NativeCursor {
     match icon {
-        CursorIcon::PointingHand => tao::window::CursorIcon::Hand,
-        CursorIcon::Text => tao::window::CursorIcon::Text,
-        CursorIcon::ResizeHorizontal => tao::window::CursorIcon::EwResize,
-        CursorIcon::ResizeVertical => tao::window::CursorIcon::NsResize,
-        _ => tao::window::CursorIcon::Default,
+        CursorIcon::PointingHand => NativeCursor::Hand,
+        CursorIcon::Text => NativeCursor::Text,
+        CursorIcon::ResizeHorizontal => NativeCursor::EwResize,
+        CursorIcon::ResizeVertical => NativeCursor::NsResize,
+        _ => NativeCursor::Default,
     }
 }
 
-fn map_key(k: &TaoKey<'_>) -> Option<Key> {
-    match k {
-        TaoKey::ArrowDown => Some(Key::ArrowDown),
-        TaoKey::ArrowLeft => Some(Key::ArrowLeft),
-        TaoKey::ArrowRight => Some(Key::ArrowRight),
-        TaoKey::ArrowUp => Some(Key::ArrowUp),
-        TaoKey::Escape => Some(Key::Escape),
-        TaoKey::Tab => Some(Key::Tab),
-        TaoKey::Backspace => Some(Key::Backspace),
-        TaoKey::Enter => Some(Key::Enter),
-        TaoKey::Space => Some(Key::Space),
-        TaoKey::Insert => Some(Key::Insert),
-        TaoKey::Delete => Some(Key::Delete),
-        TaoKey::Home => Some(Key::Home),
-        TaoKey::End => Some(Key::End),
-        TaoKey::PageUp => Some(Key::PageUp),
-        TaoKey::PageDown => Some(Key::PageDown),
-        TaoKey::F5 => Some(Key::F5),
-        TaoKey::F11 => Some(Key::F11),
-        TaoKey::Character(s) => match s.to_ascii_lowercase().as_str() {
-            "a" | "\u{01}" => Some(Key::A),
-            "c" | "\u{03}" => Some(Key::C),
-            "d" | "\u{04}" => Some(Key::D),
-            "l" | "\u{0c}" => Some(Key::L),
-            "p" | "\u{10}" => Some(Key::P),
-            "r" | "\u{12}" => Some(Key::R),
-            "v" | "\u{16}" => Some(Key::V),
-            "x" | "\u{18}" => Some(Key::X),
-            "z" | "\u{1a}" => Some(Key::Z),
-            "1" => Some(Key::Num1),
-            "2" => Some(Key::Num2),
-            "3" => Some(Key::Num3),
-            "," => Some(Key::Comma),
-            _ => None,
-        },
+fn map_vk(vk: u16) -> Option<Key> {
+    match vk {
+        0x28 => Some(Key::ArrowDown),
+        0x25 => Some(Key::ArrowLeft),
+        0x27 => Some(Key::ArrowRight),
+        0x26 => Some(Key::ArrowUp),
+        0x1B => Some(Key::Escape),
+        0x09 => Some(Key::Tab),
+        0x08 => Some(Key::Backspace),
+        0x0D => Some(Key::Enter),
+        0x20 => Some(Key::Space),
+        0x2D => Some(Key::Insert),
+        0x2E => Some(Key::Delete),
+        0x24 => Some(Key::Home),
+        0x23 => Some(Key::End),
+        0x21 => Some(Key::PageUp),
+        0x22 => Some(Key::PageDown),
+        0x74 => Some(Key::F5),
+        0x7A => Some(Key::F11),
+        0x41 => Some(Key::A),
+        0x43 => Some(Key::C),
+        0x44 => Some(Key::D),
+        0x4C => Some(Key::L),
+        0x50 => Some(Key::P),
+        0x52 => Some(Key::R),
+        0x56 => Some(Key::V),
+        0x58 => Some(Key::X),
+        0x59 => Some(Key::Y),
+        0x5A => Some(Key::Z),
+        0x31 => Some(Key::Num1),
+        0x32 => Some(Key::Num2),
+        0x33 => Some(Key::Num3),
+        0xBC => Some(Key::Comma),
         _ => None,
     }
 }

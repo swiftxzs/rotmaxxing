@@ -240,12 +240,34 @@ export function registerAdapter(adapter: SiteAdapter): void {
   const queue = new Set<Element>();
   let fullScan = true;
   let pending = false;
+  // ---- RAM Saver: strip speculative prefetches & off-screen video preloads --
+  let ramSaverOn = Boolean(window.__RD_RAM_SAVER);
+  function trimPreloads(): void {
+    if (!ramSaverOn || !document.documentElement) return;
+    for (const lnk of document.querySelectorAll('link[rel="prefetch"], link[rel="prerender"], link[rel="preload"][as="font"], link[rel="preload"][as="video"]')) {
+      lnk.remove();
+    }
+    const pip = getPipVideo();
+    const pipSrc = window.__rdPipMedia ? window.__rdPipMedia() : null;
+    for (const v of document.querySelectorAll<HTMLVideoElement>('video')) {
+      if (v.__rdMirror || v === pip || v === pipSrc) continue;
+      if (onScreen(v) === 0 && v.paused && v.preload !== 'none') {
+        v.preload = 'none';
+      }
+    }
+  }
+  window.__rdSetRamSaver = (on) => {
+    ramSaverOn = Boolean(on);
+    if (ramSaverOn) trimPreloads();
+  };
+
   function flush(): void {
     pending = false;
     if (!document.body) {
       queue.clear();
       return;
     }
+    if (ramSaverOn) trimPreloads();
     if (needsScan()) {
       if (fullScan || queue.size > 400) {
         fullScan = false;
@@ -306,7 +328,10 @@ export function registerAdapter(adapter: SiteAdapter): void {
     start();
   }
   window.setInterval(() => {
-    if (!document.hidden && document.body && adapter.scanDownloads) adapter.scanDownloads(true);
+    if (!document.hidden && document.body) {
+      if (ramSaverOn) trimPreloads();
+      if (adapter.scanDownloads) adapter.scanDownloads(true);
+    }
   }, 5000);
 
   window.__rdSetFilters = (f) => {

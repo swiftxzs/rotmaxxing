@@ -615,6 +615,14 @@ fn draw_tab_system(ui: &mut Ui, state: &mut UiState, snap: &UiSnapshot<'_>, cmds
         card_sep(ui);
         toggle_row(
             ui,
+            "RAM Saver mode (WebView2)",
+            Some("Blocks web fonts & off-screen preloads live; caps JS heap (256 MB) & renderer count on next launch"),
+            s.ram_saver,
+            |b| cmds.push(UiCmd::SetSetting(json!({ "ramSaver": b }))),
+        );
+        card_sep(ui);
+        toggle_row(
+            ui,
             "Battery saver",
             Some("Tightens idle tab unload to 2 minutes on laptop battery"),
             s.battery_saver,
@@ -849,6 +857,7 @@ const BOOL_TOGGLES: &[BoolToggleDesc] = &[
     BoolToggleDesc { title: "Sleep background tab", cat: "System", key: "sleepHidden", in_filters: false, get: |s| s.sleep_hidden },
     BoolToggleDesc { title: "Unload immediately on switch", cat: "System", key: "unloadHidden", in_filters: false, get: |s| s.unload_hidden },
     BoolToggleDesc { title: "Low memory mode", cat: "System", key: "lowMemory", in_filters: false, get: |s| s.low_memory },
+    BoolToggleDesc { title: "RAM Saver mode (WebView2)", cat: "System", key: "ramSaver", in_filters: false, get: |s| s.ram_saver },
     BoolToggleDesc { title: "Battery saver", cat: "System", key: "batterySaver", in_filters: false, get: |s| s.battery_saver },
     BoolToggleDesc { title: "Disable GPU acceleration", cat: "System", key: "disableGpu", in_filters: false, get: |s| s.disable_gpu },
     BoolToggleDesc { title: "Check updates automatically", cat: "Updates", key: "checkUpdates", in_filters: false, get: |s| s.check_updates },

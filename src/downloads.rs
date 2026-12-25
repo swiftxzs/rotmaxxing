@@ -593,28 +593,35 @@ impl Drop for TempFile {
     }
 }
 
+pub struct CookieEntry {
+    pub domain: String,
+    pub path: String,
+    pub secure: bool,
+    pub expires: i64,
+    pub name: String,
+    pub value: String,
+}
+
 /// Netscape cookies.txt for yt-dlp.
-pub fn cookies_txt(cookies: &[wry::cookie::Cookie<'static>]) -> Option<String> {
+pub fn cookies_txt(cookies: &[CookieEntry]) -> Option<String> {
     if cookies.is_empty() {
         return None;
     }
     let mut out = String::from("# Netscape HTTP Cookie File\n");
     for c in cookies {
-        let domain = c.domain().unwrap_or("");
-        if domain.is_empty() {
+        if c.domain.is_empty() {
             continue;
         }
-        let sub = domain.starts_with('.');
-        let expires = c.expires_datetime().map(|d| d.unix_timestamp().max(0)).unwrap_or(0);
+        let sub = c.domain.starts_with('.');
         out.push_str(&format!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-            domain,
+            c.domain,
             if sub { "TRUE" } else { "FALSE" },
-            c.path().unwrap_or("/"),
-            if c.secure().unwrap_or(false) { "TRUE" } else { "FALSE" },
-            expires,
-            c.name(),
-            c.value()
+            if c.path.is_empty() { "/" } else { c.path.as_str() },
+            if c.secure { "TRUE" } else { "FALSE" },
+            c.expires.max(0),
+            c.name,
+            c.value
         ));
     }
     Some(out)

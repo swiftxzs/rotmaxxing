@@ -173,6 +173,7 @@ pub struct Settings {
     pub unload_hidden: bool,
     #[serde(default = "yes")]
     pub low_memory: bool,
+    pub ram_saver: bool,
     #[serde(default = "yes")]
     pub battery_saver: bool,
     pub disable_gpu: bool,
@@ -209,6 +210,7 @@ impl Default for Settings {
             sleep_hidden: true,
             unload_hidden: false,
             low_memory: true,
+            ram_saver: false,
             battery_saver: true,
             disable_gpu: false,
             minimize_to_tray: false,
@@ -346,6 +348,7 @@ impl ResilientMerge for Settings {
         merge_bool(obj, "sleepHidden", &mut self.sleep_hidden, &mut any);
         merge_bool(obj, "unloadHidden", &mut self.unload_hidden, &mut any);
         merge_bool(obj, "lowMemory", &mut self.low_memory, &mut any);
+        merge_bool(obj, "ramSaver", &mut self.ram_saver, &mut any);
         merge_bool(obj, "batterySaver", &mut self.battery_saver, &mut any);
         merge_bool(obj, "disableGpu", &mut self.disable_gpu, &mut any);
         merge_bool(obj, "minimizeToTray", &mut self.minimize_to_tray, &mut any);

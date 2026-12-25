@@ -121,7 +121,9 @@ declare global {
     __rotmaxxing?: boolean;
     __RD_DEFAULT_FILTERS?: Filters;
     __RD_CUSTOM_CSS?: string;
+    __RD_RAM_SAVER?: boolean;
     __rdSetFilters?: (filters: Filters | null | undefined) => void;
+    __rdSetRamSaver?: (on: boolean) => void;
     __rdSkip?: (dir: number) => void;
     __rdSetPipMuted?: (muted: boolean | null) => void;
     __rdPipMedia?: () => HTMLMediaElement | null;
